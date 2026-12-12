@@ -292,19 +292,83 @@ static int prv_rich_layout(MessageLayer *layer, GContext *ctx) {
       ++p;
       continue;
     }
+    // If the chunk limit cut the text here, don't split a multi-byte
+    // UTF-8 character: back off to its first byte.
+    while (len > 1 && ((unsigned char)p[len] & 0xC0) == 0x80) {
+      --len;
+    }
     strncpy(token, p, len);
     token[len] = 0;
     GFont font = bold ? fonts->title_font : fonts->text_font;
-    int token_width = prv_measure_token_width(token, font);
     int indent = bullet_line ? bullet_indent : 0;
-    if (x > indent && x + token_width > width) {
-      x = indent;
-      y += line_height;
+    // Draw the token, breaking it at UTF-8 character boundaries when
+    // it is wider than the space left on the line. Japanese text has
+    // no spaces, so a whole sentence arrives as a single token; the
+    // old code drew that token on one line with an ellipsis, cutting
+    // the rest of the sentence off.
+    const char *t = token;
+    while (*t) {
+      int token_width = prv_measure_token_width(t, font);
+      if (x > indent && x + token_width > width) {
+        x = indent;
+        y += line_height;
+        continue;
+      }
+      if (token_width <= width - x) {
+        if (ctx) {
+          graphics_draw_text(ctx, t, font, GRect(x, y, width - x, line_height + 4), GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+        }
+        x += token_width;
+        break;
+      }
+      // The rest of the token doesn't fit on this line: take the
+      // longest prefix of whole UTF-8 characters that does fit.
+      char piece[sizeof(token)];
+      size_t plen = 0;
+      while (t[plen]) {
+        size_t clen = 1;
+        unsigned char c = (unsigned char)t[plen];
+        if (c >= 0xF0) {
+          clen = 4;
+        } else if (c >= 0xE0) {
+          clen = 3;
+        } else if (c >= 0xC0) {
+          clen = 2;
+        }
+        if (plen + clen > sizeof(piece) - 1) {
+          break;
+        }
+        memcpy(piece, t, plen + clen);
+        piece[plen + clen] = 0;
+        if (prv_measure_token_width(piece, font) > width - x) {
+          break;
+        }
+        plen += clen;
+      }
+      if (plen == 0) {
+        if (x != indent) {
+          x = indent;
+          y += line_height;
+          continue;
+        }
+        // A single character wider than a whole line: draw it anyway
+        // rather than loop forever.
+        plen = ((unsigned char)t[0] >= 0xF0) ? 4 :
+               ((unsigned char)t[0] >= 0xE0) ? 3 :
+               ((unsigned char)t[0] >= 0xC0) ? 2 : 1;
+      }
+      memcpy(piece, t, plen);
+      piece[plen] = 0;
+      if (ctx) {
+        graphics_draw_text(ctx, piece, font, GRect(x, y, width - x, line_height + 4), GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+      }
+      x += prv_measure_token_width(piece, font);
+      t += plen;
+      if (*t) {
+        x = indent;
+        y += line_height;
+      }
     }
-    if (ctx) {
-      graphics_draw_text(ctx, token, font, GRect(x, y, width - x, line_height + 4), GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
-    }
-    x += token_width;
     p += len;
   }
 
