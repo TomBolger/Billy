@@ -23,6 +23,7 @@ import android.provider.Settings
 import android.telecom.TelecomManager
 import android.telephony.SmsManager
 import android.view.KeyEvent
+import com.tombo.billyassistant.companion.navigation.MirrorBridge
 import com.tombo.billyassistant.companion.phone.BillyNotificationListener
 import com.tombo.billyassistant.companion.phone.LaunchActivity
 import com.tombo.billyassistant.companion.phone.PhoneContacts
@@ -127,11 +128,17 @@ class PhoneCompanionTool(
         ),
         decl(
             "start_navigation",
-            "Start Google Maps turn-by-turn navigation on the phone. Pair with show_map for a map on the watch.",
+            "Start turn-by-turn navigation: Google Maps on the phone, Pebble Maps on the watch, or both mirrored, as the user's " +
+                "Navigation setting says (it may ask on the watch). Pair with show_map for a map on the watch when it's on the phone.",
             listOf("destination"),
             mapOf(
                 "destination" to stringSchema("Address or place name."),
                 "travel_mode" to enumStringSchema("Default drive.", listOf("drive", "walk", "bicycle", "transit")),
+                "display" to enumStringSchema(
+                    "Only when the user said where: \"on my watch\" = watch (Pebble Maps), \"on my phone\" = phone, \"on both\" or \"mirror\" = both. " +
+                        "Otherwise leave it out and the user's setting decides.",
+                    listOf("phone", "watch", "both"),
+                ),
             ),
         ),
     )
@@ -149,7 +156,7 @@ class PhoneCompanionTool(
             "get_phone_status" -> CompanionToolExecution(status())
             "find_my_phone" -> CompanionToolExecution(findPhone())
             "open_app" -> CompanionToolExecution(openApp(args.optString("app")))
-            "start_navigation" -> CompanionToolExecution(navigate(args))
+            "start_navigation" -> navigate(args)
             "open_google_photos_search" -> CompanionToolExecution(googlePhotosSearch(args.optString("query")))
             else -> null
         }
@@ -389,29 +396,12 @@ class PhoneCompanionTool(
         return launch(intent, "Opened $name on your phone.")
     }
 
-    private fun navigate(args: JSONObject): JSONObject {
+    private fun navigate(args: JSONObject): CompanionToolExecution {
         val destination = args.optString("destination").trim()
-        if (destination.isEmpty()) return GoogleAccess.error("Where to?")
+        if (destination.isEmpty()) return CompanionToolExecution(GoogleAccess.error("Where to?"))
         val mode = args.optString("travel_mode").ifBlank { "drive" }
-        // With the AdaptiveInfo watchface or Pebble Maps linked, find the exact place first so the
-        // phone and the watch go to the same spot.
-        val notes = JSONObject()
-        val place = navigationLinks?.resolve(context, destination, notes)
-        val query = place?.let { listOf(it.name, it.address).filter { part -> part.isNotBlank() }.distinct().joinToString(", ") } ?: destination
-        val uri = if (mode == "transit") {
-            Uri.parse("https://www.google.com/maps/dir/?api=1&travelmode=transit&destination=${Uri.encode(query)}")
-        } else {
-            val code = when (mode) { "walk" -> "w"; "bicycle" -> "b"; else -> "d" }
-            Uri.parse("google.navigation:q=${Uri.encode(query)}&mode=$code")
-        }
-        val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (mode != "transit") intent.setPackage("com.google.android.apps.maps")
-        val response = launch(intent, "Starting ${if (mode == "drive") "" else "$mode "}navigation to ${place?.name ?: destination} on your phone.")
-        notes.keys().forEach { key -> response.put(key, notes.get(key)) }
-        if (place != null && response.optString("status") == "ok") {
-            navigationLinks?.share(context, place, mode, response)
-        }
-        return response
+        navigationLinks?.let { return it.navigate(context, destination, mode, args.optString("display")) }
+        return CompanionToolExecution(MirrorBridge.startGoogleMaps(context, null, destination, mode))
     }
 
     private fun googlePhotosSearch(query: String): JSONObject {

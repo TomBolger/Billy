@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import com.tombo.billyassistant.companion.navigation.MirrorBridge
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -16,12 +17,13 @@ import java.util.concurrent.CopyOnWriteArrayList
  * ("what did Sam text me?") and reply through the app's own reply button
  * (WhatsApp, Messages, Signal, ...). Nothing is written to disk.
  *
- * Also lets Billy see and control whatever media is playing.
+ * Also lets Billy see and control whatever media is playing, and follows Google Maps' navigation
+ * notification for Mirror mode (see MirrorBridge).
  */
 class BillyNotificationListener : NotificationListenerService() {
     override fun onListenerConnected() {
         connected = true
-        runCatching { activeNotifications?.forEach { remember(it) } }
+        runCatching { activeNotifications?.forEach { remember(it); MirrorBridge.onNotificationPosted(this, it) } }
     }
 
     override fun onListenerDisconnected() {
@@ -30,10 +32,13 @@ class BillyNotificationListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         remember(sbn)
+        // Mirror mode: Google Maps' navigation notification (directions for Pebble Maps)
+        runCatching { MirrorBridge.onNotificationPosted(this, sbn) }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         recent.removeAll { it.key == sbn.key && !it.isMessage }
+        runCatching { MirrorBridge.onNotificationRemoved(this, sbn) }
     }
 
     private fun remember(sbn: StatusBarNotification) {

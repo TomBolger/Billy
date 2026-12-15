@@ -83,7 +83,7 @@ class CompanionAgent(
                 navigationLinks = NavigationLinks(
                     places = PlacesLookup { settingsStore.load().googleMapsApiKey },
                     adaptiveInfo = adaptiveInfoLink,
-                    openPebbleMaps = { settingsStore.load().openPebbleMaps },
+                    handling = { settingsStore.load().navigationHandling },
                 ),
             ),
             CalendarCompanionTool(tokenProvider),

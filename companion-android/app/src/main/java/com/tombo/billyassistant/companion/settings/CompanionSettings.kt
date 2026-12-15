@@ -11,6 +11,18 @@ data class CompanionSettings(
     // Optional: the AdaptiveInfo watchface's connector link (its settings, Connector). Billy can then
     // see and change the face, and give it the exact place of a Google Maps navigation.
     val adaptiveInfoUrl: String = "",
-    // When Billy starts Google Maps navigation, also open Pebble Maps on the watch to the same place.
-    val openPebbleMaps: Boolean = true,
+    // Where Billy's directions show: Google Maps on the phone, Pebble Maps on the watch, both (mirrored), or ask each time.
+    val navigationHandling: NavigationHandling = NavigationHandling.PHONE,
 )
+
+enum class NavigationHandling(val key: String, val label: String) {
+    PHONE("phone", "Phone only"),
+    WATCH("watch", "Watch only (Pebble Maps)"),
+    BOTH("both", "Both (mirror)"),
+    ASK("ask", "Ask each time"),
+    ;
+
+    companion object {
+        fun of(key: String?): NavigationHandling = values().firstOrNull { it.key == key } ?: PHONE
+    }
+}

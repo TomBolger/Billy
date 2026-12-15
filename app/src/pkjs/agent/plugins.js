@@ -9,8 +9,8 @@
  * See https://developer.repebble.com/guides/plugins/preview/
  */
 
-var READ_TIMEOUT_MS = 12000;   // a first read may wait for the user to allow a permission
-var ACTION_TIMEOUT_MS = 15000;
+var READ_TIMEOUT_MS = 25000;   // a first read may wait for a permission, or a car to answer (Tesla Remote)
+var ACTION_TIMEOUT_MS = 70000;   // a car may need waking first (Tesla Remote: up to ~50 s)
 var MAX_INSTANCES = 15;
 var MAX_LIMIT = 200;   // the most a source returns (Pebble app 2.0)
 var MAX_TEXT = 160;

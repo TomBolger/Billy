@@ -1,0 +1,186 @@
+package com.tombo.billyassistant.companion.navigation
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import android.service.notification.StatusBarNotification
+import com.tombo.billyassistant.companion.google.ResolvedPlace
+import com.tombo.billyassistant.companion.pebble.PebbleMapsLink
+import com.tombo.billyassistant.companion.phone.LaunchActivity
+import org.json.JSONObject
+
+/**
+ * Mirror mode: Google Maps on the phone and Pebble Maps on the watch navigate together, with Billy
+ * Companion as the bridge between them.
+ *
+ * - Billy starts trips on the phone, the watch or both (the "Navigation" setting, or a watch picker).
+ * - Pebble Maps' own settings say when else to mirror: from the phone, from the watch, from Billy.
+ *   It tells Billy those settings, and asks Billy to start Google Maps when a trip starts on the
+ *   watch (messages it sends out through the watch, see [onPebbleMaps]).
+ * - Google Maps' navigation notification shows a phone trip starting, its directions, and its end.
+ */
+object MirrorBridge {
+    // Pebble Maps' mirror settings, as it reports them
+    const val FROM_PHONE = 1
+    const val FROM_WATCH = 2
+    const val FROM_BILLY = 4
+
+    private const val PREFS = "billy_mirror"
+    private const val OURS_MS = 90_000L          // a Google Maps trip Billy started shows up within this
+    private const val GUIDE_EVERY_MS = 1_500L
+    private const val GUIDE_REPEAT_MS = 15_000L
+
+    enum class Origin { BILLY, WATCH, PHONE }
+
+    private data class Session(val origin: Origin, val follow: Boolean, var lastGuide: String = "", var lastSent: Long = 0)
+
+    @Volatile private var session: Session? = null
+    @Volatile private var oursUntil = 0L          // Billy or the watch just started Google Maps: that trip is already handled
+    @Volatile private var phoneOnlyUntil = 0L     // Billy was told "phone only" for this trip
+    @Volatile private var googleNavigating = false
+
+    // ---- Pebble Maps' settings -------------------------------------------------------------------
+
+    /** Pebble Maps' mirror settings (FROM_* bits), or 0 if it never said. */
+    fun pebbleMapsMirror(context: Context): Int = prefs(context).getInt("pm_mirror", 0)
+
+    /** Pebble Maps 1.27+ has told Billy its settings at least once (so it is installed and can mirror). */
+    fun pebbleMapsSeen(context: Context): Boolean = prefs(context).contains("pm_mirror")
+
+    fun pebbleMapsWants(context: Context, from: Int) = pebbleMapsMirror(context) and from != 0
+
+    // ---- Billy's own trips -------------------------------------------------------------------------
+
+    enum class Display { PHONE, WATCH, BOTH }
+
+    /**
+     * Starts a trip Billy was asked for. [explicit]: the user chose the display for this trip (picker
+     * or words), so Pebble Maps' "From Billy" setting doesn't change it. Returns the tool result.
+     */
+    fun startForBilly(context: Context, destination: String, place: ResolvedPlace?, travelMode: String, display: Display, explicit: Boolean): JSONObject {
+        val effective = if (!explicit && display != Display.BOTH && pebbleMapsWants(context, FROM_BILLY)) Display.BOTH else display
+        val mode = PebbleMapsLink.modeOf(travelMode)
+        val packed = place?.let { PebbleMapsLink.pack(it) } ?: PebbleMapsLink.packQuery(destination)
+        val name = place?.name ?: destination
+        val response = when (effective) {
+            Display.PHONE -> {
+                phoneOnlyUntil = System.currentTimeMillis() + OURS_MS
+                session = null
+                startGoogleMaps(context, place, destination, travelMode)
+            }
+            Display.WATCH -> {
+                PebbleMapsLink.go(context, packed, mode, PebbleMapsLink.GO_BILLY or (if (explicit) PebbleMapsLink.GO_NO_MIRROR else 0))
+                JSONObject().put("status", "ok").put("summary", "Navigating to $name on your watch: Pebble Maps opens in a few seconds.")
+            }
+            Display.BOTH -> {
+                val phone = startGoogleMaps(context, place, destination, travelMode)
+                if (phone.optString("status") == "ok") {
+                    oursUntil = System.currentTimeMillis() + OURS_MS
+                    session = Session(Origin.BILLY, follow = false)
+                    PebbleMapsLink.go(context, packed, mode, PebbleMapsLink.GO_BILLY or PebbleMapsLink.GO_PHONE_NAV)
+                    phone.put("summary", phone.optString("summary") + " Pebble Maps opens on your watch in a few seconds and mirrors it.")
+                }
+                phone
+            }
+        }
+        response.put("navigation_display", effective.name.lowercase())
+        if (effective != Display.PHONE && !pebbleMapsSeen(context)) {
+            response.put(
+                "pebble_maps_note",
+                "Billy hasn't heard from Pebble Maps 1.27 or newer yet. If nothing opens on the watch, install or update Pebble Maps from the Pebble app store and open it once.",
+            )
+        }
+        return response
+    }
+
+    // ---- Pebble Maps (through the watch) --------------------------------------------------------------
+
+    /** A note from Pebble Maps (CMD_RELAY_OUT): kind, text, mode, flags. */
+    fun onPebbleMaps(context: Context, kind: Int, text: String, mode: Int, flags: Int) {
+        when (kind) {
+            PebbleMapsLink.RELAY_PREFS -> prefs(context).edit().putInt("pm_mirror", flags and 7).apply()
+            PebbleMapsLink.RELAY_NAVIGATE -> {
+                // A trip started on the watch: start Google Maps to the same place
+                val place = PebbleMapsLink.unpack(text) ?: return
+                val result = startGoogleMaps(context, place, place.name, PebbleMapsLink.modeName(mode))
+                if (result.optString("status") == "ok") {
+                    oursUntil = System.currentTimeMillis() + OURS_MS
+                    session = Session(Origin.WATCH, follow = false)
+                }
+            }
+            PebbleMapsLink.RELAY_STOPPED -> session = null   // the watch stopped; the phone keeps going
+        }
+    }
+
+    // ---- Google Maps' navigation notification ---------------------------------------------------------
+
+    fun onNotificationPosted(context: Context, sbn: StatusBarNotification) {
+        if (!GoogleMapsNav.isNavigation(sbn)) return
+        val lines = GoogleMapsNav.lines(sbn)
+        val guidance = GoogleMapsNav.parse(lines)
+        GoogleMapsNav.remember(context, sbn, lines, guidance)
+        val now = System.currentTimeMillis()
+        val started = !googleNavigating
+        googleNavigating = true
+        var s = session
+        if (s == null) {
+            if (!started || now < oursUntil || now < phoneOnlyUntil) return
+            if (!pebbleMapsWants(context, FROM_PHONE)) return
+            // A trip started on the phone: Pebble Maps opens and follows Google Maps' directions
+            s = Session(Origin.PHONE, follow = true)
+            session = s
+            PebbleMapsLink.go(context, PebbleMapsLink.packQuery("Google Maps"), 0, PebbleMapsLink.GO_FOLLOW or PebbleMapsLink.GO_PHONE_NAV, waitForAnswer = false)
+        }
+        if (!s.follow || guidance == null) return
+        val changed = guidance.instruction != s.lastGuide.substringBefore('|')
+        if (guidance.key == s.lastGuide && now - s.lastSent < GUIDE_REPEAT_MS) return
+        if (!changed && now - s.lastSent < GUIDE_EVERY_MS) return
+        s.lastGuide = guidance.key
+        s.lastSent = now
+        PebbleMapsLink.guide(context, guidance.instruction, guidance.distance, guidance.remaining, guidance.arriveEpochSec)
+    }
+
+    fun onNotificationRemoved(context: Context, sbn: StatusBarNotification) {
+        if (!GoogleMapsNav.isNavigation(sbn)) return
+        googleNavigating = false
+        if (session == null) return
+        session = null
+        PebbleMapsLink.ended(context)
+    }
+
+    // ---- Google Maps on the phone ---------------------------------------------------------------------
+
+    /** Opens Google Maps navigation (waking the phone; it asks to unlock first when locked). */
+    fun startGoogleMaps(context: Context, place: ResolvedPlace?, destination: String, travelMode: String): JSONObject {
+        val mode = travelMode.lowercase().ifBlank { "drive" }
+        val target = when {
+            place != null -> "${place.latitude},${place.longitude}"
+            else -> destination
+        }
+        val label = place?.let { listOf(it.name, it.address).filter(String::isNotBlank).distinct().joinToString(", ") } ?: destination
+        val uri = if (mode == "transit") {
+            Uri.parse("https://www.google.com/maps/dir/?api=1&travelmode=transit&destination=${Uri.encode(label)}" +
+                (place?.placeId?.takeIf { it.isNotBlank() }?.let { "&destination_place_id=${Uri.encode(it)}" } ?: ""))
+        } else {
+            val code = when (mode) { "walk" -> "w"; "bicycle" -> "b"; else -> "d" }
+            // Coordinates go to exactly the place found; a name alone lets Google Maps search for it
+            Uri.parse("google.navigation:q=${Uri.encode(if (place != null) target else label)}&mode=$code")
+        }
+        val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (mode != "transit") intent.setPackage(GoogleMapsNav.PACKAGE)
+        if (!Settings.canDrawOverlays(context)) {
+            return JSONObject().put("status", "needs_permission")
+                .put("summary", "Turn on \"Open apps from the watch\" in Billy Companion on your phone first.")
+        }
+        val locked = LaunchActivity.isLocked(context)
+        return runCatching {
+            context.startActivity(LaunchActivity.intentFor(context, intent))
+            val okText = "Starting ${if (mode == "drive") "" else "$mode "}navigation to ${place?.name ?: destination} on your phone."
+            JSONObject().put("status", "ok").put("summary", if (locked) "$okText Unlock your phone to finish opening it." else okText)
+                .put("phone_locked", locked)
+        }.getOrElse { JSONObject().put("status", "error").put("summary", "The phone couldn't open Google Maps: ${it.message}") }
+    }
+
+    private fun prefs(context: Context) = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+}

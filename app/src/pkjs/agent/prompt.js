@@ -95,7 +95,7 @@ exports.buildSystemInstruction = function() {
         '- No calendar is connected. If asked about the calendar, say they can paste a calendar iCal link in Billy\'s settings in the Pebble app.');
     parts.push('- This is the phone runtime (works on iPhone and Android). Gmail, Drive, Tasks, texting and calls need the Billy Companion Android app; say so briefly if asked.');
     if (pluginsOn) {
-        parts.push('- Pebble plugins are on: read_phone_data and use_phone_plugin reach the phone\'s calendar, battery, music, notifications (Android), find-my-phone, watch apps and settings, and any installed plugins. Use them instead of saying Billy can\'t.');
+        parts.push('- Pebble plugins are on: read_phone_data and use_phone_plugin reach the phone\'s calendar, battery, music, notifications (Android), find-my-phone, watch apps and settings, and any installed plugins, such as lights (Hue) or a car (Tesla Remote: its status is vehicle/tesla). Use them instead of saying Billy can\'t.');
     }
     var profile = config.getUserProfileContext();
     if (profile) {

@@ -356,6 +356,47 @@ class MainActivity : ComponentActivity() {
                     toastStatus("Maps key saved.")
                 }))
             }
+            card("Navigation") {
+                addView(text("When you ask Billy for directions, show them on:", 14f, COLOR_MUTED))
+                val current = settingsStore.load().navigationHandling
+                val group = android.widget.RadioGroup(this@MainActivity)
+                com.tombo.billyassistant.companion.settings.NavigationHandling.values().forEachIndexed { index, option ->
+                    group.addView(android.widget.RadioButton(this@MainActivity).apply {
+                        id = 7100 + index
+                        text = option.label
+                        textSize = 15f
+                        setTextColor(COLOR_TEXT)
+                        isChecked = option == current
+                    })
+                }
+                group.setOnCheckedChangeListener { _, checkedId ->
+                    val picked = com.tombo.billyassistant.companion.settings.NavigationHandling.values().getOrNull(checkedId - 7100) ?: return@setOnCheckedChangeListener
+                    settingsStore.save(settingsStore.load().copy(navigationHandling = picked))
+                    toastStatus("Directions: ${picked.label}.")
+                }
+                addView(group, matchWrap())
+                addView(text(
+                    "Watch only opens Pebble Maps on your watch. Both starts Google Maps and Pebble Maps together and keeps them in step " +
+                        "(Mirror mode). Ask each time shows a choice on the watch.",
+                    13f, COLOR_MUTED,
+                ))
+                val pm = com.tombo.billyassistant.companion.navigation.MirrorBridge
+                val bits = pm.pebbleMapsMirror(this@MainActivity)
+                val pmStatus = if (!pm.pebbleMapsSeen(this@MainActivity)) {
+                    "Pebble Maps: not heard from yet. Install Pebble Maps 1.27 or newer and open it once."
+                } else {
+                    val from = listOfNotNull(
+                        "from the phone".takeIf { bits and pm.FROM_PHONE != 0 },
+                        "from the watch".takeIf { bits and pm.FROM_WATCH != 0 },
+                        "from Billy".takeIf { bits and pm.FROM_BILLY != 0 },
+                    )
+                    "Pebble Maps mirrors trips " + if (from.isEmpty()) "never (change it in Pebble Maps' settings)." else from.joinToString(", ") + "."
+                }
+                addView(text(pmStatus, 13f, COLOR_MUTED).padTop(8))
+                if (bits and pm.FROM_PHONE != 0 && !com.tombo.billyassistant.companion.phone.BillyNotificationListener.isEnabled(this@MainActivity)) {
+                    addView(text("To mirror trips you start in Google Maps, turn on \"Notifications & music\" in step 2 (Billy reads Google Maps' directions from its notification).", 13f, COLOR_WARN).padTop(4))
+                }
+            }
             card("Other watch apps (optional)") {
                 addView(text("AdaptiveInfo watchface: paste the connector link from the watchface's settings (Connector, Make a connector link). Then ask Billy what's on your watchface, have it put something there, or change it (\"show the weather bigger\"). Treat the link like a password.", 14f, COLOR_MUTED))
                 val linkInput = EditText(this@MainActivity).apply {
@@ -370,17 +411,10 @@ class MainActivity : ComponentActivity() {
                     setPadding(dp(12), dp(10), dp(12), dp(10))
                 }
                 addView(linkInput, matchWrap())
-                val pebbleMaps = CheckBox(this@MainActivity).apply {
-                    text = "When Billy starts Google Maps navigation, also open Pebble Maps on the watch to the same place"
-                    isChecked = settingsStore.load().openPebbleMaps
-                    setTextColor(COLOR_TEXT)
-                    textSize = 14f
-                }
-                addView(pebbleMaps, matchWrap())
                 addView(text("Billy finds the exact place with your Google Maps key (above), so the phone, the watchface and Pebble Maps all go to the same spot.", 13f, COLOR_MUTED))
                 addView(row(button("Save", primary = false) {
                     val link = linkInput.text.toString().filterNot { it.isWhitespace() }
-                    val saved = settingsStore.load().copy(adaptiveInfoUrl = link, openPebbleMaps = pebbleMaps.isChecked)
+                    val saved = settingsStore.load().copy(adaptiveInfoUrl = link)
                     settingsStore.save(saved)
                     val ok = link.isEmpty() || com.tombo.billyassistant.companion.adaptiveinfo.AdaptiveInfoLink { link }.configured()
                     toastStatus(if (ok) "Saved." else "Saved, but that doesn't look like an AdaptiveInfo connector link. Copy it again from the watchface settings.")
@@ -407,6 +441,7 @@ class MainActivity : ComponentActivity() {
                         "Gemini account: last reply" to GeminiAccountBridge.lastReplyFile(this@MainActivity),
                         "Gemini account: picture attempts" to GeminiAccountBridge.imageLogFile(this@MainActivity),
                         "Billy turn reports (last 30; timings and device state, no prompts or answers)" to DiagnosticsLog.file(this@MainActivity),
+                        "Google Maps navigation, as Billy last read it (Mirror mode)" to com.tombo.billyassistant.companion.navigation.GoogleMapsNav.lastSeenFile(this@MainActivity),
                     ))
                     toastStatus(if (name != null) "Saved to Downloads as $name" else "Nothing to save yet.")
                 }))

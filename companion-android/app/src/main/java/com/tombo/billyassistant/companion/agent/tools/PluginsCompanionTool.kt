@@ -49,7 +49,7 @@ class PluginsCompanionTool(
                         "description",
                         "Do something through a Pebble plugin: open an app or watchface on the watch (Watch State > launch_app with the app's id " +
                             "from watch/app), change a watch setting, ring the phone, play/pause/skip music, or a third-party plugin's actions " +
-                            "(add a task, switch a light...). Args marked * are required. For actions marked [confirm first], or anything that sends " +
+                            "(add a task, switch a light, lock or warm up a car...). Args marked * are required. For actions marked [confirm first], or anything that sends " +
                             "a message, deletes or spends money, ask the user with ask_clarifying_question first, then call again with confirmed: true. " +
                             "Available now:\n" + catalog.actions.joinToString("\n").ifBlank { "(none)" },
                     )

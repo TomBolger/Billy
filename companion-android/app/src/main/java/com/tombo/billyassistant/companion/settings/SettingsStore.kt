@@ -13,7 +13,7 @@ class SettingsStore(context: Context) {
             modelOverride = preferences.getString(KEY_MODEL_OVERRIDE, "").orEmpty(),
             lastWatchModel = preferences.getString(KEY_LAST_WATCH_MODEL, "").orEmpty(),
             adaptiveInfoUrl = preferences.getString(KEY_ADAPTIVEINFO_URL, "").orEmpty(),
-            openPebbleMaps = preferences.getBoolean(KEY_OPEN_PEBBLE_MAPS, true),
+            navigationHandling = NavigationHandling.of(preferences.getString(KEY_NAVIGATION, null)),
         )
     }
 
@@ -25,7 +25,7 @@ class SettingsStore(context: Context) {
             .putString(KEY_MODEL_OVERRIDE, settings.modelOverride)
             .putString(KEY_LAST_WATCH_MODEL, settings.lastWatchModel)
             .putString(KEY_ADAPTIVEINFO_URL, settings.adaptiveInfoUrl.trim())
-            .putBoolean(KEY_OPEN_PEBBLE_MAPS, settings.openPebbleMaps)
+            .putString(KEY_NAVIGATION, settings.navigationHandling.key)
             .apply()
     }
 
@@ -66,6 +66,6 @@ class SettingsStore(context: Context) {
         )
 
         private const val KEY_ADAPTIVEINFO_URL = "adaptiveinfo_url"
-        private const val KEY_OPEN_PEBBLE_MAPS = "open_pebble_maps"
+        private const val KEY_NAVIGATION = "navigation_handling"
     }
 }

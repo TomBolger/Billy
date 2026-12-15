@@ -5,6 +5,7 @@ import com.tombo.billyassistant.companion.agent.CompanionAgent
 import com.tombo.billyassistant.companion.agent.CompanionAgentResult
 import com.tombo.billyassistant.companion.agent.GeminiClient
 import com.tombo.billyassistant.companion.agent.tools.PluginCatalog
+import com.tombo.billyassistant.companion.agent.tools.PluginsCompanionTool
 import com.tombo.billyassistant.companion.UpdateCheck
 import com.tombo.billyassistant.companion.agent.tools.ClarificationCard
 import com.tombo.billyassistant.companion.agent.tools.WatchWeatherCurrent
@@ -13,6 +14,7 @@ import com.tombo.billyassistant.companion.agent.tools.WatchMediaSpec
 import com.tombo.billyassistant.companion.agent.tools.shortPickerLabel
 import com.tombo.billyassistant.companion.diagnostics.DiagnosticsLog
 import com.tombo.billyassistant.companion.diagnostics.ProblemReporter
+import com.tombo.billyassistant.companion.navigation.MirrorBridge
 import io.rebble.pebblekit2.client.BasePebbleListenerService
 import io.rebble.pebblekit2.client.DefaultPebbleSender
 import io.rebble.pebblekit2.common.model.PebbleDictionary
@@ -40,6 +42,20 @@ class BillyPebbleListenerService : BasePebbleListenerService() {
         data: PebbleDictionary,
         watch: WatchIdentifier,
     ): ReceiveResult {
+        if (watchappUUID == PebbleMapsLink.APP_UUID) {
+            // Mirror mode: Pebble Maps' notes for Billy, sent out through the watch (CMD_RELAY_OUT)
+            PebbleWatchStore(this).saveLastWatch(watch)
+            if (data.intValue(PebbleMapsLink.KEY_CMD) == PebbleMapsLink.CMD_RELAY_OUT) {
+                MirrorBridge.onPebbleMaps(
+                    this,
+                    kind = data.intValue(PebbleMapsLink.KEY_NUM) ?: 0,
+                    text = data.textValue(PebbleMapsLink.KEY_TEXT).orEmpty(),
+                    mode = data.intValue(PebbleMapsLink.KEY_MODE) ?: 0,
+                    flags = data.intValue(PebbleMapsLink.KEY_IDX) ?: 0,
+                )
+            }
+            return ReceiveResult.Ack
+        }
         if (watchappUUID != BillyPebbleProtocol.APP_UUID) {
             return ReceiveResult.Nack
         }
@@ -154,7 +170,15 @@ class BillyPebbleListenerService : BasePebbleListenerService() {
                         watchMediaSpec = watchMediaSpec,
                         threadId = threadId,
                         checkActive = checkCurrent,
-                        watchToolRelay = { name, args -> checkCurrent(); relay.call(name, args) },
+                        watchToolRelay = { name, args ->
+                            checkCurrent()
+                            // Plugin actions can take long: a car may need waking first (Tesla Remote)
+                            when (name) {
+                                PluginsCompanionTool.ACT -> relay.call(name, args, PLUGIN_ACTION_TIMEOUT_MS)
+                                PluginsCompanionTool.READ -> relay.call(name, args, PLUGIN_READ_TIMEOUT_MS)
+                                else -> relay.call(name, args)
+                            }
+                        },
                     ).answer(prompt)
                 }
             }
@@ -257,6 +281,8 @@ class BillyPebbleListenerService : BasePebbleListenerService() {
         private const val RUNTIME_AUTOMATIC = "automatic"
         private const val RUNTIME_COMPANIONLESS = "companionless"
         private const val REMOTE_TIMEOUT_MS = 100_000L
+        private const val PLUGIN_ACTION_TIMEOUT_MS = 75_000L
+        private const val PLUGIN_READ_TIMEOUT_MS = 28_000L
         private const val WAKE_LOCK_TIMEOUT_MS = 110_000L
         private const val WARNING_MAX_CHARS = 180
         private const val GAVE_UP_MESSAGE = "Billy gave up after 100 seconds without an answer."

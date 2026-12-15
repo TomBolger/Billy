@@ -15,52 +15,123 @@ import java.util.Locale
 import java.util.UUID
 
 /**
- * Pebble Maps (github.com/TomBolger/PebbleMaps), optional. After Billy starts Google Maps navigation it
- * opens Pebble Maps on the watch and sends it the same place (CMD_GO, Pebble Maps 1.26+), so the
- * watch navigates to exactly where the phone does. It waits a few seconds first so Billy's answer
- * stays on the watch long enough to read. If Pebble Maps isn't installed, nothing happens.
+ * Pebble Maps (github.com/TomBolger/PebbleMaps), optional. Billy sends it places to navigate to
+ * (CMD_GO, Pebble Maps 1.26+) and, for Mirror mode (1.27+), Google Maps' live directions and
+ * "navigation ended" (CMD_MIRROR). Pebble Maps' own notes for Billy come back through the watch
+ * (CMD_RELAY_OUT, see [com.tombo.billyassistant.companion.navigation.MirrorBridge]).
+ * If Pebble Maps isn't installed, nothing happens.
  */
 object PebbleMapsLink {
     private const val TAG = "PebbleMapsLink"
     val APP_UUID: UUID = UUID.fromString("cce60bc9-e29f-4988-a83b-b4652291650d")
-    // Pebble Maps' message keys (its package.json order: cmd, seq, idx, mode, text...)
-    private const val KEY_CMD: UInt = 10000u
-    private const val KEY_MODE: UInt = 10003u
-    private const val KEY_TEXT: UInt = 10004u
-    private const val CMD_GO = 31
-    private const val SEP = '\u001f'
+
+    // Pebble Maps' message keys (its package.json order: cmd, seq, idx, mode, text, ...)
+    const val KEY_CMD: UInt = 10000u
+    const val KEY_IDX: UInt = 10002u     // CMD_RELAY_OUT carries Pebble Maps' flags here
+    const val KEY_MODE: UInt = 10003u
+    const val KEY_TEXT: UInt = 10004u
+    const val KEY_NUM: UInt = 10008u
+    const val KEY_FLAGS: UInt = 10019u
+
+    const val CMD_GO = 31
+    const val CMD_MIRROR = 32
+    const val CMD_RELAY_OUT = 34
+
+    // CMD_GO flags (Pebble Maps src/pkjs/protocol.js GO_FLAG)
+    const val GO_PHONE_NAV = 1
+    const val GO_BILLY = 2
+    const val GO_NO_MIRROR = 4
+    const val GO_FOLLOW = 8
+
+    // CMD_MIRROR num
+    const val MIRROR_GUIDE = 1
+    const val MIRROR_ENDED = 2
+
+    // CMD_RELAY_OUT num (from Pebble Maps)
+    const val RELAY_PREFS = 1
+    const val RELAY_NAVIGATE = 2
+    const val RELAY_STOPPED = 3
+
+    const val SEP = '\u001f'
     private const val MAX_TEXT_BYTES = 150
     private const val READ_ANSWER_MS = 4_000L
     private const val OPEN_MS = 2_500L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    /** mode: 0 drive, 1 walk, 2 bike, 3 transit. */
-    fun go(context: Context, place: ResolvedPlace, mode: Int) {
-        val app = context.applicationContext
-        val text = pack(place)
+    /** Travel mode for Pebble Maps: 0 drive, 1 walk, 2 bike, 3 transit. */
+    fun modeOf(travelMode: String): Int = when (travelMode.lowercase(Locale.US)) {
+        "walk", "walking" -> 1
+        "bicycle", "bike", "bicycling" -> 2
+        "transit" -> 3
+        else -> 0
+    }
+
+    fun modeName(mode: Int): String = when (mode) {
+        1 -> "walk"
+        2 -> "bicycle"
+        3 -> "transit"
+        else -> "drive"
+    }
+
+    /**
+     * Opens Pebble Maps on the watch and navigates to [packed] (see [pack]). [waitForAnswer] leaves
+     * Billy's answer on the watch long enough to read first.
+     */
+    fun go(context: Context, packed: String, mode: Int, flags: Int, waitForAnswer: Boolean = true) {
+        val payload = mapOf(
+            KEY_CMD to PebbleDictionaryItem.Int32(CMD_GO),
+            KEY_MODE to PebbleDictionaryItem.Int32(mode.coerceIn(0, 3)),
+            KEY_TEXT to PebbleDictionaryItem.Text(packed),
+            KEY_FLAGS to PebbleDictionaryItem.Int32(flags),
+        )
+        openAndSend(context.applicationContext, payload, if (waitForAnswer) READ_ANSWER_MS else 0L)
+    }
+
+    fun go(context: Context, place: ResolvedPlace, mode: Int, flags: Int = GO_BILLY, waitForAnswer: Boolean = true) =
+        go(context, pack(place), mode, flags, waitForAnswer)
+
+    /** Google Maps' current directions for the watch: instruction, distance to it, "12 min · 3 mi", arrival (epoch s). */
+    fun guide(context: Context, instruction: String, distance: String, remaining: String, arriveEpochSec: Long) {
+        val text = fit(listOf(instruction.take(80), distance.take(16), remaining.take(40), arriveEpochSec.toString()))
+        sendToRunning(
+            context.applicationContext,
+            mapOf(
+                KEY_CMD to PebbleDictionaryItem.Int32(CMD_MIRROR),
+                KEY_NUM to PebbleDictionaryItem.Int32(MIRROR_GUIDE),
+                KEY_TEXT to PebbleDictionaryItem.Text(text),
+            ),
+        )
+    }
+
+    /** Google Maps stopped navigating: the watch ends the mirrored trip too. */
+    fun ended(context: Context) {
+        sendToRunning(
+            context.applicationContext,
+            mapOf(
+                KEY_CMD to PebbleDictionaryItem.Int32(CMD_MIRROR),
+                KEY_NUM to PebbleDictionaryItem.Int32(MIRROR_ENDED),
+            ),
+        )
+    }
+
+    private fun openAndSend(app: Context, payload: Map<UInt, PebbleDictionaryItem>, delayMs: Long) {
         scope.launch {
-            delay(READ_ANSWER_MS)
+            if (delayMs > 0) delay(delayMs)
             val sender = DefaultPebbleSender(app)
             try {
-                val watch = PebbleWatchStore(app).lastWatch()
-                val watches = watch?.let { listOf(it) }
+                val watches = PebbleWatchStore(app).lastWatch()?.let { listOf(it) }
                 if (watches == null) sender.startAppOnTheWatch(APP_UUID) else sender.startAppOnTheWatch(APP_UUID, watches)
-                val payload = mapOf(
-                    KEY_CMD to PebbleDictionaryItem.Int32(CMD_GO),
-                    KEY_MODE to PebbleDictionaryItem.Int32(mode.coerceIn(0, 3)),
-                    KEY_TEXT to PebbleDictionaryItem.Text(text),
-                )
                 // The app needs a moment to open; the watch ignores repeats of the same place.
                 for (attempt in 1..4) {
                     delay(OPEN_MS)
                     val results = if (watches == null) sender.sendDataToPebble(APP_UUID, payload) else sender.sendDataToPebble(APP_UUID, payload, watches)
                     if (!results.isNullOrEmpty() && results.values.all { it is TransmissionResult.Success }) {
-                        Log.d(TAG, "Sent the destination to Pebble Maps (attempt $attempt)")
+                        Log.d(TAG, "Pebble Maps took it (attempt $attempt)")
                         return@launch
                     }
                 }
-                Log.d(TAG, "Pebble Maps did not take the destination (not installed, or older than 1.26)")
+                Log.d(TAG, "Pebble Maps did not answer (not installed, or too old)")
             } catch (e: Exception) {
                 Log.d(TAG, "Pebble Maps link failed: ${e.message}")
             } finally {
@@ -69,20 +140,70 @@ object PebbleMapsLink {
         }
     }
 
-    /** name, lat, lng, place id, address; separated by 0x1F; at most 150 bytes (the address is cut). */
-    internal fun pack(place: ResolvedPlace): String {
-        fun clean(s: String, n: Int) = s.replace('\u001e', ' ').replace(SEP, ' ').take(n)
-        val head = listOf(
-            clean(place.name, 48),
-            String.format(Locale.US, "%.6f", place.latitude),
-            String.format(Locale.US, "%.6f", place.longitude),
-            clean(place.placeId, 40),
-        ).joinToString(SEP.toString())
-        val room = MAX_TEXT_BYTES - head.toByteArray(Charsets.UTF_8).size - 1
-        var address = clean(place.address, maxOf(0, room))
-        while (address.isNotEmpty() && address.toByteArray(Charsets.UTF_8).size > room) {
-            address = address.dropLast(1)
+    /** For messages that only matter while Pebble Maps is open (it doesn't get opened for them). */
+    private fun sendToRunning(app: Context, payload: Map<UInt, PebbleDictionaryItem>) {
+        scope.launch {
+            val sender = DefaultPebbleSender(app)
+            try {
+                val watches = PebbleWatchStore(app).lastWatch()?.let { listOf(it) }
+                if (watches == null) sender.sendDataToPebble(APP_UUID, payload) else sender.sendDataToPebble(APP_UUID, payload, watches)
+            } catch (e: Exception) {
+                Log.d(TAG, "Pebble Maps message failed: ${e.message}")
+            } finally {
+                sender.close()
+            }
         }
-        return head + SEP + address
+    }
+
+    /** name, lat, lng, place id, address; separated by 0x1F; at most 150 bytes (the address is cut). */
+    fun pack(place: ResolvedPlace): String = pack(
+        place.name,
+        String.format(Locale.US, "%.6f", place.latitude),
+        String.format(Locale.US, "%.6f", place.longitude),
+        place.placeId,
+        place.address,
+    )
+
+    /** A place Pebble Maps looks up itself (no coordinates). */
+    fun packQuery(name: String): String = pack(name, "", "", "", name)
+
+    private fun pack(name: String, lat: String, lng: String, placeId: String, address: String): String {
+        val head = listOf(clean(name, 48), lat, lng, clean(placeId, 40)).joinToString(SEP.toString())
+        val room = MAX_TEXT_BYTES - head.toByteArray(Charsets.UTF_8).size - 1
+        return head + SEP + cutBytes(clean(address, maxOf(0, room)), room)
+    }
+
+    /** Parses Pebble Maps' packed place (its go.js): name, lat, lng, place id, address. */
+    fun unpack(text: String): ResolvedPlace? {
+        val f = text.split(SEP)
+        val name = f.getOrNull(0).orEmpty().trim()
+        val lat = f.getOrNull(1)?.toDoubleOrNull()
+        val lng = f.getOrNull(2)?.toDoubleOrNull()
+        if (lat == null || lng == null || lat !in -90.0..90.0 || lng !in -180.0..180.0) return null
+        return ResolvedPlace(
+            placeId = f.getOrNull(3).orEmpty().trim(),
+            name = name.ifBlank { "Destination" },
+            address = f.getOrNull(4).orEmpty().trim(),
+            latitude = lat,
+            longitude = lng,
+        )
+    }
+
+    private fun fit(fields: List<String>): String {
+        val cleaned = fields.map { clean(it, 200) }
+        var text = cleaned.joinToString(SEP.toString())
+        if (text.toByteArray(Charsets.UTF_8).size <= MAX_TEXT_BYTES) return text
+        val rest = cleaned.drop(1).joinToString(SEP.toString())
+        val room = MAX_TEXT_BYTES - rest.toByteArray(Charsets.UTF_8).size - 1
+        text = cutBytes(cleaned[0], maxOf(0, room)) + SEP + rest
+        return text
+    }
+
+    private fun clean(s: String, n: Int) = s.replace('\u001e', ' ').replace(SEP, ' ').take(n)
+
+    private fun cutBytes(s: String, max: Int): String {
+        var out = s
+        while (out.isNotEmpty() && out.toByteArray(Charsets.UTF_8).size > max) out = out.dropLast(1)
+        return out
     }
 }
