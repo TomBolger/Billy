@@ -37,7 +37,10 @@ import java.time.Instant
  * open apps, and start navigation. Anything that sends a message or places a
  * call is confirmed on the watch first.
  */
-class PhoneCompanionTool(private val context: Context) : CompanionTool {
+class PhoneCompanionTool(
+    private val context: Context,
+    private val navigationLinks: NavigationLinks? = null,
+) : CompanionTool {
     override val declarations: List<JSONObject> = listOf(
         decl(
             "send_text_message",
@@ -390,15 +393,25 @@ class PhoneCompanionTool(private val context: Context) : CompanionTool {
         val destination = args.optString("destination").trim()
         if (destination.isEmpty()) return GoogleAccess.error("Where to?")
         val mode = args.optString("travel_mode").ifBlank { "drive" }
+        // With the AdaptiveInfo watchface or Pebble Maps linked, find the exact place first so the
+        // phone and the watch go to the same spot.
+        val notes = JSONObject()
+        val place = navigationLinks?.resolve(context, destination, notes)
+        val query = place?.let { listOf(it.name, it.address).filter { part -> part.isNotBlank() }.distinct().joinToString(", ") } ?: destination
         val uri = if (mode == "transit") {
-            Uri.parse("https://www.google.com/maps/dir/?api=1&travelmode=transit&destination=${Uri.encode(destination)}")
+            Uri.parse("https://www.google.com/maps/dir/?api=1&travelmode=transit&destination=${Uri.encode(query)}")
         } else {
             val code = when (mode) { "walk" -> "w"; "bicycle" -> "b"; else -> "d" }
-            Uri.parse("google.navigation:q=${Uri.encode(destination)}&mode=$code")
+            Uri.parse("google.navigation:q=${Uri.encode(query)}&mode=$code")
         }
         val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (mode != "transit") intent.setPackage("com.google.android.apps.maps")
-        return launch(intent, "Starting ${if (mode == "drive") "" else "$mode "}navigation to $destination on your phone.")
+        val response = launch(intent, "Starting ${if (mode == "drive") "" else "$mode "}navigation to ${place?.name ?: destination} on your phone.")
+        notes.keys().forEach { key -> response.put(key, notes.get(key)) }
+        if (place != null && response.optString("status") == "ok") {
+            navigationLinks?.share(context, place, mode, response)
+        }
+        return response
     }
 
     private fun googlePhotosSearch(query: String): JSONObject {

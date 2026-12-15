@@ -108,6 +108,16 @@
         "required": false
       },
       {
+        "name": "Internet",
+        "parameters": {
+          "domains": [
+            "adaptiveinfo-relay.tombolger.workers.dev"
+          ]
+        },
+        "reason": "To see and change your AdaptiveInfo watchface when you ask",
+        "required": false
+      },
+      {
         "name": "Location",
         "reason": "To answer with your local weather, places and directions",
         "required": false
@@ -276,7 +286,8 @@
       "CALENDAR_LINKS",
       "RESPONSE_REQUEST_ID",
       "TRANSPORT_SEQUENCE",
-      "GEMINI_THINKING"
+      "GEMINI_THINKING",
+      "ADAPTIVEINFO_URL"
     ],
     "resources": {
       "media": [

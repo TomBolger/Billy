@@ -12,6 +12,8 @@ class SettingsStore(context: Context) {
             pebbleBridgeEnabled = preferences.getBoolean(KEY_PEBBLE_BRIDGE_ENABLED, true),
             modelOverride = preferences.getString(KEY_MODEL_OVERRIDE, "").orEmpty(),
             lastWatchModel = preferences.getString(KEY_LAST_WATCH_MODEL, "").orEmpty(),
+            adaptiveInfoUrl = preferences.getString(KEY_ADAPTIVEINFO_URL, "").orEmpty(),
+            openPebbleMaps = preferences.getBoolean(KEY_OPEN_PEBBLE_MAPS, true),
         )
     }
 
@@ -22,6 +24,8 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_PEBBLE_BRIDGE_ENABLED, settings.pebbleBridgeEnabled)
             .putString(KEY_MODEL_OVERRIDE, settings.modelOverride)
             .putString(KEY_LAST_WATCH_MODEL, settings.lastWatchModel)
+            .putString(KEY_ADAPTIVEINFO_URL, settings.adaptiveInfoUrl.trim())
+            .putBoolean(KEY_OPEN_PEBBLE_MAPS, settings.openPebbleMaps)
             .apply()
     }
 
@@ -60,5 +64,8 @@ class SettingsStore(context: Context) {
             "gemini-3.7-flash" to "gemini-3.8-flash",
             "gemini-3.5-flash" to "gemini-3.8-flash",
         )
+
+        private const val KEY_ADAPTIVEINFO_URL = "adaptiveinfo_url"
+        private const val KEY_OPEN_PEBBLE_MAPS = "open_pebble_maps"
     }
 }

@@ -1,6 +1,8 @@
 package com.tombo.billyassistant.companion.agent
 
 import android.content.Context
+import com.tombo.billyassistant.companion.adaptiveinfo.AdaptiveInfoLink
+import com.tombo.billyassistant.companion.agent.tools.WatchfaceCompanionTool
 import com.tombo.billyassistant.companion.agent.tools.CalendarCompanionTool
 import com.tombo.billyassistant.companion.agent.tools.ClarificationCard
 import com.tombo.billyassistant.companion.agent.tools.ClarificationCompanionTool
@@ -10,6 +12,7 @@ import com.tombo.billyassistant.companion.agent.tools.GoogleTasksCompanionTool
 import com.tombo.billyassistant.companion.agent.tools.GoogleWorkspaceCompanionTool
 import com.tombo.billyassistant.companion.agent.tools.MapCompanionTool
 import com.tombo.billyassistant.companion.agent.tools.PendingActions
+import com.tombo.billyassistant.companion.agent.tools.NavigationLinks
 import com.tombo.billyassistant.companion.agent.tools.PhoneCompanionTool
 import com.tombo.billyassistant.companion.agent.tools.PhotoCompanionTool
 import com.tombo.billyassistant.companion.agent.tools.UserProfileCompanionTool
@@ -31,6 +34,7 @@ import com.tombo.billyassistant.companion.google.GoogleGmailApiTools
 import com.tombo.billyassistant.companion.google.GooglePeopleApiTools
 import com.tombo.billyassistant.companion.google.GooglePeopleResult
 import com.tombo.billyassistant.companion.google.GoogleTasksApiTools
+import com.tombo.billyassistant.companion.google.PlacesLookup
 import com.tombo.billyassistant.companion.profile.BillyUserProfileStore
 import com.tombo.billyassistant.companion.settings.SettingsStore
 import org.json.JSONObject
@@ -57,6 +61,8 @@ class CompanionAgent(
 
     private val myGemini = MyGeminiCompanionTool(context, watchMediaSpec)
 
+    private val adaptiveInfoLink = AdaptiveInfoLink { settingsStore.load().adaptiveInfoUrl }
+
     private val tools = CompanionToolRegistry(
         listOf(
             ClarificationCompanionTool(optionLabelMaxChars = watchMediaSpec.pickerOptionChars) { "" },
@@ -72,7 +78,14 @@ class CompanionAgent(
                 },
             ),
             WeatherCompanionTool(context),
-            PhoneCompanionTool(context),
+            PhoneCompanionTool(
+                context,
+                navigationLinks = NavigationLinks(
+                    places = PlacesLookup { settingsStore.load().googleMapsApiKey },
+                    adaptiveInfo = adaptiveInfoLink,
+                    openPebbleMaps = { settingsStore.load().openPebbleMaps },
+                ),
+            ),
             CalendarCompanionTool(tokenProvider),
             GoogleTasksCompanionTool(GoogleTasksApiTools(tokenProvider)),
             GoogleWorkspaceCompanionTool(
@@ -85,6 +98,7 @@ class CompanionAgent(
             WebImageCompanionTool(watchMediaSpec),
             myGemini,
             UserProfileCompanionTool(profileStore),
+            WatchfaceCompanionTool(adaptiveInfoLink),
         ),
     )
 

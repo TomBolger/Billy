@@ -17,12 +17,14 @@ var profileTools = require('./profile_tools');
 var imageTool = require('./image_tool');
 var calendarTool = require('./calendar_tool');
 var pluginTools = require('./plugin_tools');
+var watchfaceTools = require('./watchface_tools');
 
 // Tools that change something. A repeated identical call in the same turn is
 // answered from the first result instead of running twice (no double alarms).
 var MUTATING = [
     'set_alarm', 'delete_alarm', 'set_timer', 'delete_timer', 'set_reminder',
-    'delete_reminder', 'update_settings', 'remember_billy_user_fact', 'forget_billy_user_fact', 'show_image', 'use_phone_plugin'
+    'delete_reminder', 'update_settings', 'remember_billy_user_fact', 'forget_billy_user_fact', 'show_image', 'use_phone_plugin',
+    'watchface_change', 'watchface_add_card', 'watchface_remember'
 ];
 
 // Legacy modules take (session, {name, arguments}, callback).
@@ -46,7 +48,7 @@ function legacy(module) {
     };
 }
 
-var MODULES = [uiTools, watchTools, imageTool, calendarTool, pluginTools, legacy(weatherTool), legacy(osmMapTool), legacy(profileTools)];
+var MODULES = [uiTools, watchTools, imageTool, calendarTool, pluginTools, watchfaceTools, legacy(weatherTool), legacy(osmMapTool), legacy(profileTools)];
 
 exports.declarations = function() {
     var all = [];

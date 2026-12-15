@@ -17,6 +17,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -339,7 +340,7 @@ class MainActivity : ComponentActivity() {
 
         if (showAdvanced) {
             card("Google Maps key (optional)") {
-                addView(text("Only adds route lines to watch maps. Places, hours, and travel questions already work without it.", 14f, COLOR_MUTED))
+                addView(text("Adds route lines to watch maps, and finds the exact place for the AdaptiveInfo watchface and Pebble Maps. Places, hours, and travel questions already work without it.", 14f, COLOR_MUTED))
                 val mapsInput = EditText(this@MainActivity).apply {
                     setText(settingsStore.load().googleMapsApiKey)
                     hint = "Maps API key"
@@ -353,6 +354,36 @@ class MainActivity : ComponentActivity() {
                 addView(row(button("Save", primary = false) {
                     settingsStore.save(settingsStore.load().copy(googleMapsApiKey = mapsInput.text.toString().trim()))
                     toastStatus("Maps key saved.")
+                }))
+            }
+            card("Other watch apps (optional)") {
+                addView(text("AdaptiveInfo watchface: paste the connector link from the watchface's settings (Connector, Make a connector link). Then ask Billy what's on your watchface, have it put something there, or change it (\"show the weather bigger\"). Treat the link like a password.", 14f, COLOR_MUTED))
+                val linkInput = EditText(this@MainActivity).apply {
+                    setText(settingsStore.load().adaptiveInfoUrl)
+                    hint = "AdaptiveInfo connector link"
+                    minLines = 2
+                    inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                        android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                    setTextColor(COLOR_TEXT)
+                    setHintTextColor(COLOR_MUTED)
+                    background = rounded(COLOR_FIELD, COLOR_STROKE)
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                }
+                addView(linkInput, matchWrap())
+                val pebbleMaps = CheckBox(this@MainActivity).apply {
+                    text = "When Billy starts Google Maps navigation, also open Pebble Maps on the watch to the same place"
+                    isChecked = settingsStore.load().openPebbleMaps
+                    setTextColor(COLOR_TEXT)
+                    textSize = 14f
+                }
+                addView(pebbleMaps, matchWrap())
+                addView(text("Billy finds the exact place with your Google Maps key (above), so the phone, the watchface and Pebble Maps all go to the same spot.", 13f, COLOR_MUTED))
+                addView(row(button("Save", primary = false) {
+                    val link = linkInput.text.toString().filterNot { it.isWhitespace() }
+                    val saved = settingsStore.load().copy(adaptiveInfoUrl = link, openPebbleMaps = pebbleMaps.isChecked)
+                    settingsStore.save(saved)
+                    val ok = link.isEmpty() || com.tombo.billyassistant.companion.adaptiveinfo.AdaptiveInfoLink { link }.configured()
+                    toastStatus(if (ok) "Saved." else "Saved, but that doesn't look like an AdaptiveInfo connector link. Copy it again from the watchface settings.")
                 }))
             }
             card("Test from the phone") {
