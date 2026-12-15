@@ -441,6 +441,7 @@ class MainActivity : ComponentActivity() {
                         "Gemini account: last reply" to GeminiAccountBridge.lastReplyFile(this@MainActivity),
                         "Gemini account: picture attempts" to GeminiAccountBridge.imageLogFile(this@MainActivity),
                         "Billy turn reports (last 30; timings and device state, no prompts or answers)" to DiagnosticsLog.file(this@MainActivity),
+                        "Pebble plugins Billy can see" to com.tombo.billyassistant.companion.agent.tools.PluginCatalog.debugFile(this@MainActivity),
                         "Google Maps navigation, as Billy last read it (Mirror mode)" to com.tombo.billyassistant.companion.navigation.GoogleMapsNav.lastSeenFile(this@MainActivity),
                     ))
                     toastStatus(if (name != null) "Saved to Downloads as $name" else "Nothing to save yet.")

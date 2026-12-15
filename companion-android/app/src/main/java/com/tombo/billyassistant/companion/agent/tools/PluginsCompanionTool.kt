@@ -86,7 +86,7 @@ object PluginCatalog {
 
     private const val PREFS = "billy_plugins"
     private const val KEY = "catalog"
-    private const val STALE_MS = 30 * 60 * 1000L
+    private const val STALE_MS = 2 * 60 * 1000L   // newly installed plugins show up within a turn or two
 
     fun load(context: Context): Catalog? {
         val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null) ?: return null
@@ -111,7 +111,17 @@ object PluginCatalog {
             .put("actions", result.optJSONArray("actions") ?: JSONArray())
             .put("at", System.currentTimeMillis())
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, json.toString()).apply()
+        // For "Save Billy's last answer": what Billy can see, so a missing plugin is obvious
+        runCatching {
+            debugFile(context).writeText(
+                "checked: ${java.util.Date()}\nplugins on: ${json.optBoolean("available")}\n\nsources:\n" +
+                    json.optJSONArray("sources").strings().joinToString("\n") { "  $it" }.ifBlank { "  (none)" } +
+                    "\n\nactions:\n" + json.optJSONArray("actions").strings().joinToString("\n") { "  $it" }.ifBlank { "  (none)" } + "\n",
+            )
+        }
     }
+
+    fun debugFile(context: Context) = java.io.File(context.applicationContext.filesDir, "pebble-plugins.txt")
 
     private fun JSONArray?.strings(): List<String> =
         if (this == null) emptyList() else (0 until length()).mapNotNull { optString(it).takeIf(String::isNotBlank) }
