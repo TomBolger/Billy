@@ -25,6 +25,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import com.tombo.billyassistant.companion.adaptiveinfo.AdaptiveInfoLink
+import com.tombo.billyassistant.companion.adaptiveinfo.FaceGather
+import com.tombo.billyassistant.companion.adaptiveinfo.FaceGatherStatus
+import com.tombo.billyassistant.companion.adaptiveinfo.FaceGatherWorker
 import com.tombo.billyassistant.companion.agent.GeminiClient
 import com.tombo.billyassistant.companion.agent.GeminiKeyTestResult
 import com.tombo.billyassistant.companion.auth.GoogleApiAuthorization
@@ -74,6 +77,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var adaptiveInfoInput: EditText
     private lateinit var adaptiveInfoStateText: TextView
     private lateinit var pebbleMapsCheck: CheckBox
+    private lateinit var gatherCheck: CheckBox
+    private lateinit var gatherStateText: TextView
     private lateinit var calendarPermissionRow: LinearLayout
     private lateinit var locationPermissionRow: LinearLayout
     private lateinit var photoPermissionRow: LinearLayout
@@ -275,6 +280,15 @@ class MainActivity : ComponentActivity() {
             adaptiveInfoStateText = muted("")
             addView(adaptiveInfoStateText)
             addView(body("With the link, ask Billy what's on your watchface, have it put something there, or change it (\"show the weather bigger\"). When Billy starts Google Maps navigation, the watchface gets the exact place."))
+            gatherCheck = CheckBox(this@MainActivity).apply {
+                text = "Gather for the watchface: every half hour, read Gmail, Calendar and Tasks with your Google sign-in and send what matters to the face"
+                setTextColor(COLOR_TEXT)
+                textSize = 15f
+            }
+            addView(gatherCheck, matchWrap())
+            addView(muted("Gemini (your key) picks what matters in the next two days; your Maps key pins each place and works out when to leave. Only those short items go to the watchface's relay, never your mail. While Billy gathers, the watchface stops asking its own Gemini about email and calendar."))
+            gatherStateText = muted("")
+            addView(gatherStateText)
             pebbleMapsCheck = CheckBox(this@MainActivity).apply {
                 text = "When Billy starts Google Maps navigation, open Pebble Maps on the watch to the same place"
                 setTextColor(COLOR_TEXT)
@@ -287,8 +301,36 @@ class MainActivity : ComponentActivity() {
                     settingsStore.save(readSettingsFromForm())
                     renderStatus()
                 })
+                addView(actionButton("Gather now") { gatherForFaceNow() })
             })
         }
+    }
+
+    private fun gatherForFaceNow() {
+        val settings = readSettingsFromForm()
+        settingsStore.save(settings)
+        renderStatus()
+        gatherStateText.text = "Reading Gmail, Calendar and Tasks..."
+        gatherStateText.setTextColor(COLOR_MUTED)
+        Thread {
+            val outcome = FaceGather(this, settings).run()
+            FaceGatherStatus(this).save(outcome)
+            runOnUiThread { renderGatherState(settingsStore.load()) }
+        }.start()
+    }
+
+    private fun renderGatherState(settings: CompanionSettings) {
+        val status = FaceGatherStatus(this)
+        gatherStateText.text = when {
+            !AdaptiveInfoLink { settings.adaptiveInfoUrl }.configured() -> "Needs the connector link above."
+            settings.geminiApiKey.isBlank() -> "Needs your Gemini API key."
+            !settings.gatherForFace -> "Off."
+            status.at() == 0L -> "On. First run within half an hour, or tap Gather now."
+            else -> "Last run " + android.text.format.DateUtils.getRelativeTimeSpanString(status.at()) + ": " + status.summary()
+        }
+        gatherStateText.setTextColor(
+            if (status.at() == 0L || !FaceGatherWorker.wanted(settings)) COLOR_MUTED else if (status.ok()) COLOR_SUCCESS else COLOR_WARNING,
+        )
     }
 
     private fun buildBridgeSection(): View {
@@ -422,6 +464,7 @@ class MainActivity : ComponentActivity() {
         mapsApiKeyInput.setText(settings.googleMapsApiKey)
         adaptiveInfoInput.setText(settings.adaptiveInfoUrl)
         pebbleMapsCheck.isChecked = settings.openPebbleMaps
+        gatherCheck.isChecked = settings.gatherForFace
     }
 
     private fun readSettingsFromForm(): CompanionSettings {
@@ -431,6 +474,7 @@ class MainActivity : ComponentActivity() {
             pebbleBridgeEnabled = true,
             adaptiveInfoUrl = adaptiveInfoInput.text.toString().trim(),
             openPebbleMaps = pebbleMapsCheck.isChecked,
+            gatherForFace = gatherCheck.isChecked,
         )
     }
 
@@ -465,6 +509,8 @@ class MainActivity : ComponentActivity() {
             if (settings.adaptiveInfoUrl.isBlank()) COLOR_MUTED
             else if (AdaptiveInfoLink { settings.adaptiveInfoUrl }.configured()) COLOR_SUCCESS else COLOR_WARNING,
         )
+        FaceGatherWorker.schedule(this, settings)
+        renderGatherState(settings)
         bridgeStateText.text = "✓ Enabled"
         bridgeStateText.setTextColor(COLOR_SUCCESS)
         renderAndroidPermissionRows()

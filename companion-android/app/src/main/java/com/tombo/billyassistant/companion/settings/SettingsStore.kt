@@ -12,6 +12,7 @@ class SettingsStore(context: Context) {
             pebbleBridgeEnabled = preferences.getBoolean(KEY_PEBBLE_BRIDGE_ENABLED, true),
             adaptiveInfoUrl = preferences.getString(KEY_ADAPTIVEINFO_URL, "").orEmpty(),
             openPebbleMaps = preferences.getBoolean(KEY_OPEN_PEBBLE_MAPS, true),
+            gatherForFace = preferences.getBoolean(KEY_GATHER_FOR_FACE, true),
         )
     }
 
@@ -22,6 +23,7 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_PEBBLE_BRIDGE_ENABLED, settings.pebbleBridgeEnabled)
             .putString(KEY_ADAPTIVEINFO_URL, settings.adaptiveInfoUrl.trim())
             .putBoolean(KEY_OPEN_PEBBLE_MAPS, settings.openPebbleMaps)
+            .putBoolean(KEY_GATHER_FOR_FACE, settings.gatherForFace)
             .apply()
     }
 
@@ -32,5 +34,6 @@ class SettingsStore(context: Context) {
         private const val KEY_PEBBLE_BRIDGE_ENABLED = "pebble_bridge_enabled"
         private const val KEY_ADAPTIVEINFO_URL = "adaptiveinfo_url"
         private const val KEY_OPEN_PEBBLE_MAPS = "open_pebble_maps"
+        private const val KEY_GATHER_FOR_FACE = "gather_for_face"
     }
 }
