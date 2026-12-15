@@ -38,7 +38,7 @@ object GoogleMapsNav {
     fun isNavigation(sbn: StatusBarNotification): Boolean {
         if (sbn.packageName != PACKAGE) return false
         val n = sbn.notification ?: return false
-        if (n.category == Notification.CATEGORY_NAVIGATION) return true
+        if (n.category == "navigation") return true   // Notification.CATEGORY_NAVIGATION (Android 9+)
         val channel = n.channelId.orEmpty().lowercase(Locale.US)
         return n.flags and Notification.FLAG_ONGOING_EVENT != 0 && ("nav" in channel || "guidance" in channel)
     }
