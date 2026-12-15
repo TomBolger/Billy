@@ -21,6 +21,7 @@ var profileTools = require('./profile_tools');
 var promptBuilder = require('./prompt');
 var usage = require('./usage');
 var watchTools = require('./watch_tools');
+var watchfaceTools = require('./watchface_tools');
 var uiTools = require('./ui_tools');
 
 function CompanionlessRuntime(session) {
@@ -40,6 +41,9 @@ function runCompanionlessModel(session) {
     }
     if (watchTools.shouldExpose(session.prompt)) {
         tools = tools.concat(watchTools.getDeclarations());
+    }
+    if (watchfaceTools.shouldExpose(session.prompt)) {
+        tools = tools.concat(watchfaceTools.getDeclarations());
     }
     var progress = startProgress(session, searchGrounding, tools && tools.length > 0);
     runModelLoop(session, threadId, [{
@@ -199,6 +203,21 @@ function executeFunctionCalls(session, history, calls, callback) {
             next();
         });
         if (handledByProfile) {
+            return;
+        }
+        var handledByWatchface = watchfaceTools.execute(session, call, function(result) {
+            history.push({
+                type: 'function_result',
+                name: call.name,
+                call_id: call.id,
+                result: [{
+                    type: 'text',
+                    text: JSON.stringify(result)
+                }]
+            });
+            next();
+        });
+        if (handledByWatchface) {
             return;
         }
         watchTools.execute(session, call, function(result) {

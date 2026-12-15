@@ -66,6 +66,14 @@
             },
             {
                 "type": "input",
+                "id": "ADAPTIVEINFO_URL",
+                "messageKey": "ADAPTIVEINFO_URL",
+                "label": "AdaptiveInfo connector link",
+                "description": "Optional. From the AdaptiveInfo watchface settings (Connector, Make a connector link). Lets Billy see and change your watchface, and with Billy Companion send it your Google Maps destinations. Treat it like a password.",
+                "defaultValue": ""
+            },
+            {
+                "type": "input",
                 "id": "USER_PROFILE_CONTEXT",
                 "messageKey": "USER_PROFILE_CONTEXT",
                 "label": "Billy profile context",

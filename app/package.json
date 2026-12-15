@@ -137,7 +137,8 @@
       "WATCH_PROMPT",
       "WATCH_READY",
       "ANDROID_COMPANION_READY",
-      "ANDROID_REQUEST_ID"
+      "ANDROID_REQUEST_ID",
+      "ADAPTIVEINFO_URL"
     ],
     "resources": {
       "media": [

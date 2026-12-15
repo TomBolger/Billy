@@ -59,6 +59,55 @@ class GoogleMapsPlatformApiTools(
         }
     }
 
+    // The one place Google means by this text, near where you are: what a navigation should go to.
+    // Null without a key, or when nothing matches.
+    fun resolvePlace(query: String, latitude: Double?, longitude: Double?): ResolvedPlace? {
+        val key = apiKeyProvider().trim()
+        val cleanQuery = query.trim()
+        if (key.isBlank() || cleanQuery.isBlank()) {
+            return null
+        }
+        val body = JSONObject()
+            .put("textQuery", cleanQuery)
+            .put("pageSize", 1)
+        if (latitude != null && longitude != null && latitude in -90.0..90.0 && longitude in -180.0..180.0) {
+            body.put(
+                "locationBias",
+                JSONObject().put(
+                    "circle",
+                    JSONObject()
+                        .put("center", JSONObject().put("latitude", latitude).put("longitude", longitude))
+                        .put("radius", 50_000.0),
+                ),
+            )
+        }
+        val response = postJson(
+            url = "$PLACES_BASE/places:searchText",
+            body = body,
+            headers = mapOf(
+                "X-Goog-Api-Key" to key,
+                "X-Goog-FieldMask" to "places.id,places.displayName,places.formattedAddress,places.location",
+            ),
+        )
+        if (response !is MapsHttpResult.Success) {
+            return null
+        }
+        val place = JSONObject(response.body).optJSONArray("places")?.optJSONObject(0) ?: return null
+        val location = place.optJSONObject("location") ?: return null
+        val lat = location.optDouble("latitude", Double.NaN)
+        val lng = location.optDouble("longitude", Double.NaN)
+        if (lat.isNaN() || lng.isNaN()) {
+            return null
+        }
+        return ResolvedPlace(
+            placeId = place.optString("id"),
+            name = place.optJSONObject("displayName")?.optString("text").orEmpty().ifBlank { cleanQuery },
+            address = place.optString("formattedAddress"),
+            latitude = lat,
+            longitude = lng,
+        )
+    }
+
     fun findNearbyPlaces(
         query: String,
         latitude: Double,
@@ -522,6 +571,14 @@ class GoogleMapsPlatformApiTools(
         private const val EARTH_RADIUS_METERS = 6_371_000.0
     }
 }
+
+data class ResolvedPlace(
+    val placeId: String,
+    val name: String,
+    val address: String,
+    val latitude: Double,
+    val longitude: Double,
+)
 
 sealed interface GoogleMapsPlatformResult {
     val summary: String

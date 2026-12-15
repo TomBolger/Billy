@@ -1,7 +1,9 @@
 package com.tombo.billyassistant.companion.agent
 
 import android.content.Context
+import com.tombo.billyassistant.companion.adaptiveinfo.AdaptiveInfoLink
 import com.tombo.billyassistant.companion.agent.tools.AppIntentCompanionTool
+import com.tombo.billyassistant.companion.agent.tools.WatchfaceCompanionTool
 import com.tombo.billyassistant.companion.agent.tools.CalendarCompanionTool
 import com.tombo.billyassistant.companion.agent.tools.ClarificationCompanionTool
 import com.tombo.billyassistant.companion.agent.tools.ClarificationCard
@@ -79,6 +81,8 @@ class CompanionAgent(
     private var activeClarificationOriginalPrompt: String? = null
     private var activeClarificationAnswers: List<ClarificationAnswer> = emptyList()
 
+    private val adaptiveInfoLink = AdaptiveInfoLink { settingsStore.load().adaptiveInfoUrl }
+
     private val toolRegistry = CompanionToolRegistry(
         listOf(
             ClarificationCompanionTool(
@@ -113,7 +117,13 @@ class CompanionAgent(
                 mapsApiKeyProvider = { settingsStore.load().googleMapsApiKey },
             ),
             photoTool,
-            AppIntentCompanionTool(context),
+            AppIntentCompanionTool(
+                context = context,
+                mapsApiTools = GoogleMapsPlatformApiTools { settingsStore.load().googleMapsApiKey },
+                adaptiveInfo = adaptiveInfoLink,
+                openPebbleMaps = { settingsStore.load().openPebbleMaps },
+            ),
+            WatchfaceCompanionTool(adaptiveInfoLink),
         ),
     )
 

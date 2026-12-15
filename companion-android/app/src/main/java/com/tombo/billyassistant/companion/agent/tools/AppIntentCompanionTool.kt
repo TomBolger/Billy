@@ -4,7 +4,11 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import com.tombo.billyassistant.companion.adaptiveinfo.AdaptiveInfoLink
+import com.tombo.billyassistant.companion.google.GoogleMapsPlatformApiTools
 import com.tombo.billyassistant.companion.google.GoogleMapsTravelMode
+import com.tombo.billyassistant.companion.google.ResolvedPlace
+import com.tombo.billyassistant.companion.pebble.PebbleMapsLink
 import com.tombo.billyassistant.companion.google.googleMapsTravelModeValues
 import com.tombo.billyassistant.companion.google.toCanonicalGoogleMapsTravelMode
 import org.json.JSONArray
@@ -12,6 +16,11 @@ import org.json.JSONObject
 
 class AppIntentCompanionTool(
     private val context: Context,
+    // Optional: look the destination up once with Google Places, so Google Maps, the AdaptiveInfo
+    // watchface and Pebble Maps all go to the same place.
+    private val mapsApiTools: GoogleMapsPlatformApiTools? = null,
+    private val adaptiveInfo: AdaptiveInfoLink? = null,
+    private val openPebbleMaps: () -> Boolean = { false },
 ) : CompanionTool {
     override val declarations: List<JSONObject> = listOf(
         JSONObject()
@@ -137,19 +146,55 @@ class AppIntentCompanionTool(
             rawTravelMode.toCanonicalGoogleMapsTravelMode()
                 ?: return rejected("Invalid travel_mode \"$rawTravelMode\". Use DRIVE, WALK, BICYCLE, TRANSIT, or TWO_WHEELER.")
         }
-        val intent = Intent(Intent.ACTION_VIEW, mapsNavigationUri(destination, travelMode)).apply {
+        val place = resolve(destination)
+        // With the place found, Maps gets its name and full address: no second guess about which one.
+        val query = place?.let { listOf(it.name, it.address).filter { part -> part.isNotBlank() }.distinct().joinToString(", ") } ?: destination
+        val intent = Intent(Intent.ACTION_VIEW, mapsNavigationUri(query, travelMode)).apply {
             setPackage(PACKAGE_MAPS)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         val launch = launchDirect(intent)
+        val response = JSONObject()
+            .put("status", if (launch.ok) "ok" else "error")
+            .put("summary", launch.summary)
+            .put("destination", destination)
+            .put("travel_mode", travelMode.routesValue)
+        if (launch.ok && place != null) {
+            response.put("resolved_place", JSONObject().put("name", place.name).put("address", place.address))
+            shareDestination(place, travelMode, response)
+        }
         return CompanionToolExecution(
-            response = JSONObject()
-                .put("status", if (launch.ok) "ok" else "error")
-                .put("summary", launch.summary)
-                .put("destination", destination)
-                .put("travel_mode", travelMode.routesValue),
+            response = response,
             finalText = if (launch.ok) null else launch.summary,
         )
+    }
+
+    private fun resolve(destination: String): ResolvedPlace? {
+        val tools = mapsApiTools ?: return null
+        if (adaptiveInfo?.configured() != true && !openPebbleMaps()) {
+            return null
+        }
+        val here = runCatching { currentAndroidLocation(context) }.getOrNull()
+        return runCatching { tools.resolvePlace(destination, here?.latitude, here?.longitude) }.getOrNull()
+    }
+
+    private fun shareDestination(place: ResolvedPlace, travelMode: GoogleMapsTravelMode, response: JSONObject) {
+        val shared = JSONArray()
+        if (adaptiveInfo?.configured() == true) {
+            val r = adaptiveInfo.shareNavigation(place)
+            if (!r.has("error")) shared.put("AdaptiveInfo watchface")
+        }
+        if (openPebbleMaps()) {
+            val mode = when (travelMode) {
+                GoogleMapsTravelMode.WALK -> 1
+                GoogleMapsTravelMode.BICYCLE -> 2
+                GoogleMapsTravelMode.TRANSIT -> 3
+                else -> 0
+            }
+            PebbleMapsLink.go(context, place, mode)
+            shared.put("Pebble Maps (opens on the watch in a few seconds)")
+        }
+        if (shared.length() > 0) response.put("also_sent_to", shared)
     }
 
     private fun mapsNavigationUri(destination: String, travelMode: GoogleMapsTravelMode): Uri {

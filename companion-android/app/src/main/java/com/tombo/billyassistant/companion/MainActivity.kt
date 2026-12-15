@@ -15,6 +15,7 @@ import android.text.InputType
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -23,6 +24,7 @@ import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import com.tombo.billyassistant.companion.adaptiveinfo.AdaptiveInfoLink
 import com.tombo.billyassistant.companion.agent.GeminiClient
 import com.tombo.billyassistant.companion.agent.GeminiKeyTestResult
 import com.tombo.billyassistant.companion.auth.GoogleApiAuthorization
@@ -69,6 +71,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var mapsApiKeyInput: EditText
     private lateinit var mapsKeyStateText: TextView
     private lateinit var bridgeStateText: TextView
+    private lateinit var adaptiveInfoInput: EditText
+    private lateinit var adaptiveInfoStateText: TextView
+    private lateinit var pebbleMapsCheck: CheckBox
     private lateinit var calendarPermissionRow: LinearLayout
     private lateinit var locationPermissionRow: LinearLayout
     private lateinit var photoPermissionRow: LinearLayout
@@ -133,6 +138,8 @@ class MainActivity : ComponentActivity() {
         panel.addView(buildGeminiSection())
         panel.addView(sectionDivider())
         panel.addView(buildBridgeSection())
+        panel.addView(sectionDivider())
+        panel.addView(buildWatchAppsSection())
         panel.addView(sectionDivider())
         panel.addView(buildWatchPromptSection())
         panel.addView(sectionDivider())
@@ -242,6 +249,43 @@ class MainActivity : ComponentActivity() {
                 })
                 addView(actionButton("Maps setup", emphasis = false) {
                     showMapsKeyInstructions()
+                })
+            })
+        }
+    }
+
+    // Optional other watch apps Billy works with: the AdaptiveInfo watchface and Pebble Maps.
+    private fun buildWatchAppsSection(): View {
+        return section("Other watch apps").apply {
+            addView(apiKeyLabel("AdaptiveInfo connector link"))
+            adaptiveInfoInput = EditText(this@MainActivity).apply {
+                hint = "Optional: from the watchface's settings, Connector"
+                textSize = 16f
+                minLines = 2
+                maxLines = 3
+                isSingleLine = false
+                setHorizontallyScrolling(false)
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                setTextColor(COLOR_TEXT)
+                setHintTextColor(COLOR_MUTED)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = rounded(COLOR_FIELD, dp(10).toFloat(), COLOR_STROKE)
+            }
+            addView(adaptiveInfoInput, matchWrap())
+            adaptiveInfoStateText = muted("")
+            addView(adaptiveInfoStateText)
+            addView(body("With the link, ask Billy what's on your watchface, have it put something there, or change it (\"show the weather bigger\"). When Billy starts Google Maps navigation, the watchface gets the exact place."))
+            pebbleMapsCheck = CheckBox(this@MainActivity).apply {
+                text = "When Billy starts Google Maps navigation, open Pebble Maps on the watch to the same place"
+                setTextColor(COLOR_TEXT)
+                textSize = 15f
+            }
+            addView(pebbleMapsCheck, matchWrap())
+            addView(muted("Billy finds the place once with your Google Maps key, so the phone and watch go to the same spot. Pebble Maps opens a few seconds after Billy answers."))
+            addView(horizontalActions().apply {
+                addView(actionButton("Save") {
+                    settingsStore.save(readSettingsFromForm())
+                    renderStatus()
                 })
             })
         }
@@ -376,6 +420,8 @@ class MainActivity : ComponentActivity() {
     private fun renderSettings(settings: CompanionSettings) {
         apiKeyInput.setText(settings.geminiApiKey)
         mapsApiKeyInput.setText(settings.googleMapsApiKey)
+        adaptiveInfoInput.setText(settings.adaptiveInfoUrl)
+        pebbleMapsCheck.isChecked = settings.openPebbleMaps
     }
 
     private fun readSettingsFromForm(): CompanionSettings {
@@ -383,6 +429,8 @@ class MainActivity : ComponentActivity() {
             geminiApiKey = apiKeyInput.text.toString(),
             googleMapsApiKey = mapsApiKeyInput.text.toString(),
             pebbleBridgeEnabled = true,
+            adaptiveInfoUrl = adaptiveInfoInput.text.toString().trim(),
+            openPebbleMaps = pebbleMapsCheck.isChecked,
         )
     }
 
@@ -408,6 +456,15 @@ class MainActivity : ComponentActivity() {
             "Stored locally on this phone for Google Maps Platform calls."
         }
         mapsKeyStateText.setTextColor(if (settings.googleMapsApiKey.isBlank()) COLOR_MUTED else COLOR_SUCCESS)
+        adaptiveInfoStateText.text = when {
+            settings.adaptiveInfoUrl.isBlank() -> "Not set."
+            AdaptiveInfoLink { settings.adaptiveInfoUrl }.configured() -> "Linked. Stored only on this phone."
+            else -> "That doesn't look like a connector link (https://…/mcp/…)."
+        }
+        adaptiveInfoStateText.setTextColor(
+            if (settings.adaptiveInfoUrl.isBlank()) COLOR_MUTED
+            else if (AdaptiveInfoLink { settings.adaptiveInfoUrl }.configured()) COLOR_SUCCESS else COLOR_WARNING,
+        )
         bridgeStateText.text = "✓ Enabled"
         bridgeStateText.setTextColor(COLOR_SUCCESS)
         renderAndroidPermissionRows()
