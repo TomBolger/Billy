@@ -147,24 +147,6 @@ Sheets, Slides, Forms, and Google Photos APIs from one Google account access
 dialog. Grant only the services you want Billy to use. Forms and Photos APIs are
 unchecked by default because they are experimental and bounded.
 
-## AdaptiveInfo watchface (optional)
-
-Paste the AdaptiveInfo watchface's connector link (its settings, Connector) under
-*Other watch apps*. Then:
-
-- Billy can see and change the face: read what it shows, ask the face's own
-  assistant for a change, add a card, remember a note.
-- **Billy gathers for the face.** Every half hour (WorkManager, only with a
-  network), the companion reads Gmail, Google Calendar and Google Tasks with the
-  Google sign-in above, has Gemini (your key) pick what matters on the watch in
-  the next two days, pins each place with your Maps key and works out when to
-  leave. It sends those short items, plus which of the three it could read, to
-  the face's relay. While Billy's report is fresh, the face stops asking its own
-  Gemini about email and calendar. Mail text, tokens and keys never leave the
-  phone. Turn it off with the checkbox; *Gather now* runs it once.
-- When Billy starts Google Maps navigation, the face and Pebble Maps get the
-  exact place.
-
 ## Build
 
 Open this directory in Android Studio, or build from this directory with a local

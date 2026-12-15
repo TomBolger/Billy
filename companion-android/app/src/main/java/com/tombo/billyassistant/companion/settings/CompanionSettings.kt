@@ -9,6 +9,4 @@ data class CompanionSettings(
     val adaptiveInfoUrl: String = "",
     // When Billy starts Google Maps navigation, also open Pebble Maps on the watch to the same place.
     val openPebbleMaps: Boolean = true,
-    // With the AdaptiveInfo link: read Gmail, Calendar and Tasks every half hour and send what matters to the face.
-    val gatherForFace: Boolean = true,
 )

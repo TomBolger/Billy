@@ -29,34 +29,6 @@ class AdaptiveInfoLink(private val urlProvider: () -> String) {
             .put("id", 1)
             .put("method", "tools/call")
             .put("params", JSONObject().put("name", tool).put("arguments", arguments))
-        return post(url, request.toString()) { text, code ->
-            if (code == 404) JSONObject().put("error", "The AdaptiveInfo link no longer works: make a new one in the watchface settings.")
-            else readResult(text, code)
-        }
-    }
-
-    /**
-     * Sends a whole report ("adaptiveinfo.sync/1": items plus which sources were reached) to the relay's
-     * ingest address, the connector link with /ingest/ for /mcp/. Returns the relay's answer
-     * ({saved, retired, same, errors}) or {"error": ...}.
-     */
-    fun ingest(report: JSONObject): JSONObject {
-        val url = urlProvider().trim()
-        if (!LINK.matches(url)) {
-            return JSONObject().put("error", "Add the AdaptiveInfo connector link in Billy Companion first.")
-        }
-        return post(url.replace("/mcp/", "/ingest/"), report.toString()) { text, code ->
-            val body = runCatching { JSONObject(text) }.getOrNull()
-            when {
-                code == 404 -> JSONObject().put("error", "The AdaptiveInfo link no longer works: make a new one in the watchface settings.")
-                body == null -> JSONObject().put("error", "AdaptiveInfo relay error $code")
-                code !in 200..299 && !body.has("error") -> body.put("error", "AdaptiveInfo relay error $code")
-                else -> body
-            }
-        }
-    }
-
-    private fun post(url: String, payload: String, read: (String, Int) -> JSONObject): JSONObject {
         return try {
             val connection = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -67,11 +39,14 @@ class AdaptiveInfoLink(private val urlProvider: () -> String) {
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("X-Collector", "Billy")
             }
-            OutputStreamWriter(connection.outputStream, Charsets.UTF_8).use { it.write(payload) }
+            OutputStreamWriter(connection.outputStream, Charsets.UTF_8).use { it.write(request.toString()) }
             val code = connection.responseCode
             val text = (if (code in 200..299) connection.inputStream else connection.errorStream)
                 ?.bufferedReader()?.use { it.readText() }.orEmpty()
-            read(text, code)
+            if (code == 404) {
+                return JSONObject().put("error", "The AdaptiveInfo link no longer works: make a new one in the watchface settings.")
+            }
+            readResult(text, code)
         } catch (e: Exception) {
             JSONObject().put("error", "No connection to the AdaptiveInfo relay: ${e.message ?: e.javaClass.simpleName}")
         }
