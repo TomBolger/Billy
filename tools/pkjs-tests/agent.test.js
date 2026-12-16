@@ -831,6 +831,35 @@ test('plugins: the companion can list and use plugins through the relay', async 
     });
 });
 
+test('plugins: a long plugin list reaches the companion whole, in parts', async function() {
+    var saved = Pebble.enumeratePlugins, savedSub = Pebble.subscribeToSource;
+    Pebble.subscribeToSource = Pebble.subscribeToSource || function() { return {unsubscribe: function() {}}; };
+    var many = [];
+    for (var i = 0; i < 12; i++) {
+        many.push({uuid: 'u' + i, name: 'Plugin ' + i,
+            sources: [{category: 'cat' + i, items: ['item' + i], properties: {a: {}, b: {}, c: {}}}],
+            actions: [{name: 'act' + i, description: 'Does a fairly long thing number ' + i + ' for the user, carefully', parameters: {properties: {x: {}}, required: ['x']}}]});
+    }
+    Pebble.enumeratePlugins = function() { return many; };
+    try {
+        var tools = require(path.join(PKJS, 'agent/plugin_tools'));
+        var got = [], parts = 1;
+        for (var p = 0; p < parts; p++) {
+            var r = await new Promise(function(res) { tools.execute(null, 'list_phone_plugins', {part: p}, res); });
+            parts = r.parts;
+            assert(JSON.stringify(r).length < 900, 'part ' + p + ' fits one relay message');
+            got = got.concat(r.lines);
+        }
+        assert(parts > 1, 'needed more than one part');
+        assert.strictEqual(got.filter(function(l) { return /^S /.test(l); }).length, 12);
+        assert.strictEqual(got.filter(function(l) { return /^A /.test(l); }).length, 12);
+        assert(got.some(function(l) { return l.indexOf('cat11/item11') !== -1; }), 'the last plugin is not cut off');
+    } finally {
+        Pebble.enumeratePlugins = saved;
+        Pebble.subscribeToSource = savedSub;
+    }
+});
+
 test('an out-of-date Billy Companion gets a once-a-day reminder on the watch', function() {
     var router = require(path.join(PKJS, 'agent/runtime_router'));
     var shown = [];

@@ -35,6 +35,52 @@ function supported() {
         typeof Pebble.subscribeToSource === 'function';
 }
 
+function asList(v) {
+    if (Array.isArray(v)) {
+        return v;
+    }
+    if (v && typeof v === 'object') {
+        // {name: {...}} maps -> [{name, ...}]
+        return Object.keys(v).map(function(k) {
+            var o = v[k] && typeof v[k] === 'object' ? v[k] : {};
+            if (!o.name) { o.name = k; }
+            return o;
+        });
+    }
+    return [];
+}
+
+/**
+ * One plugin in a single shape, whatever the Pebble app sent: {uuid, name, sources: [{category,
+ * items: [names], properties}], actions: [...]}. Third-party plugins can carry their manifest one
+ * level down, and items can be names or {name, properties} objects.
+ */
+function normalize(raw) {
+    raw = raw || {};
+    var m = raw.manifest && typeof raw.manifest === 'object' ? raw.manifest : (raw.plugin && typeof raw.plugin === 'object' ? raw.plugin : {});
+    var plugin = {
+        uuid: raw.uuid || raw.id || raw.appUuid || m.uuid || '',
+        name: raw.name || raw.displayName || raw.title || m.name || m.displayName || raw.appName || 'Plugin',
+        sources: [],
+        actions: asList(raw.actions || m.actions)
+    };
+    asList(raw.sources || m.sources).forEach(function(source) {
+        var items = asList(source.items || (source.item ? [source.item] : []));
+        items.forEach(function(item) {
+            var name = typeof item === 'string' ? item : (item.name || item.item || item.id);
+            if (!name) { return; }
+            plugin.sources.push({
+                category: source.category,
+                items: [String(name)],
+                properties: (item && typeof item === 'object' && item.properties) || source.properties || {}
+            });
+        });
+    });
+    return plugin;
+}
+
+var lastRaw = null;
+
 /** Installed plugins, [] when plugins are off or unsupported. */
 exports.catalog = function() {
     if (!supported()) {
@@ -42,10 +88,23 @@ exports.catalog = function() {
     }
     try {
         var list = Pebble.enumeratePlugins();
-        return Array.isArray(list) ? list : [];
+        lastRaw = list;
+        return asList(list).map(normalize);
     } catch (e) {
         console.log('enumeratePlugins failed: ' + e);
+        lastRaw = String(e);
         return [];
+    }
+};
+
+/** What the Pebble app last said, for Billy's debug export (shortened). */
+exports.rawCatalog = function() {
+    try {
+        return JSON.stringify(lastRaw, function(k, v) {
+            return k === 'app_icon' || k === 'icon' || k === 'artwork' ? undefined : v;
+        }).substring(0, 9000);
+    } catch (e) {
+        return String(e);
     }
 };
 

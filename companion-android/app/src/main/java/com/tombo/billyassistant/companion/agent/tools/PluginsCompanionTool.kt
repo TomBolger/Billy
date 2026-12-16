@@ -101,22 +101,49 @@ object PluginCatalog {
         return System.currentTimeMillis() - catalog.at > STALE_MS
     }
 
-    /** Asks the phone JS (through the watch) what's installed. Call off the main thread. */
+    /**
+     * Asks the phone JS (through the watch) what's installed. A relay message holds ~900 characters,
+     * so the list comes in parts. Call off the main thread.
+     */
     fun refresh(context: Context, relay: (name: String, args: JSONObject) -> JSONObject) {
-        val result = runCatching { relay(PluginsCompanionTool.LIST, JSONObject()) }.getOrNull() ?: return
-        if (result.optString("status") != "ok") return
+        val sources = JSONArray()
+        val actions = JSONArray()
+        var available = false
+        var parts = 1
+        var part = 0
+        while (part < parts && part < 20) {
+            val result = runCatching { relay(PluginsCompanionTool.LIST, JSONObject().put("part", part)) }.getOrNull() ?: return
+            if (result.optString("status") != "ok") return
+            available = result.optBoolean("available")
+            val lines = result.optJSONArray("lines")
+            if (lines == null) {
+                // A watch app from before parts: only what fitted in one message
+                result.optJSONArray("sources")?.let { a -> for (i in 0 until a.length()) sources.put(a.optString(i)) }
+                result.optJSONArray("actions")?.let { a -> for (i in 0 until a.length()) actions.put(a.optString(i)) }
+                break
+            }
+            for (i in 0 until lines.length()) {
+                val line = lines.optString(i)
+                when {
+                    line.startsWith("S ") -> sources.put(line.substring(2))
+                    line.startsWith("A ") -> actions.put(line.substring(2))
+                }
+            }
+            parts = result.optInt("parts", 1)
+            part++
+        }
         val json = JSONObject()
-            .put("available", result.optBoolean("available"))
-            .put("sources", result.optJSONArray("sources") ?: JSONArray())
-            .put("actions", result.optJSONArray("actions") ?: JSONArray())
+            .put("available", available)
+            .put("sources", sources)
+            .put("actions", actions)
             .put("at", System.currentTimeMillis())
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, json.toString()).apply()
         // For "Save Billy's last answer": what Billy can see, so a missing plugin is obvious
         runCatching {
             debugFile(context).writeText(
-                "checked: ${java.util.Date()}\nplugins on: ${json.optBoolean("available")}\n\nsources:\n" +
-                    json.optJSONArray("sources").strings().joinToString("\n") { "  $it" }.ifBlank { "  (none)" } +
-                    "\n\nactions:\n" + json.optJSONArray("actions").strings().joinToString("\n") { "  $it" }.ifBlank { "  (none)" } + "\n",
+                "checked: ${java.util.Date()}\nplugins on: $available\n\nsources:\n" +
+                    sources.strings().joinToString("\n") { "  $it" }.ifBlank { "  (none)" } +
+                    "\n\nactions:\n" + actions.strings().joinToString("\n") { "  $it" }.ifBlank { "  (none)" } + "\n",
             )
         }
     }

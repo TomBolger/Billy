@@ -71,6 +71,7 @@ function findAction(pluginRef, actionName) {
 var READ = 'read_phone_data';
 var ACT = 'use_phone_plugin';
 var LIST = 'list_phone_plugins';
+var PART_CHARS = 700;   // one relay message (relay.js MAX_RESULT_CHARS 900) with room for the rest
 
 exports.NAMES = [READ, ACT, LIST];
 
@@ -128,9 +129,24 @@ exports.handles = function(name) {
 exports.execute = function(session, name, args, callback) {
     args = args || {};
     if (name === LIST) {
-        // For Billy Companion, which can't see the catalog itself.
+        // For Billy Companion, which can't see the catalog itself. A relay message holds ~900
+        // characters, so the list goes in parts: {part: n} -> lines "S <source>" / "A <action>".
         var lines = exports.catalogLines();
-        callback({status: 'ok', available: plugins.available(), sources: lines.sources, actions: lines.actions});
+        if (args.part === undefined) {
+            // Companions before 0.8 ask without a part; they get what fits.
+            callback({status: 'ok', available: plugins.available(), sources: lines.sources, actions: lines.actions});
+            return true;
+        }
+        var all = lines.sources.map(function(l) { return 'S ' + l; }).concat(lines.actions.map(function(l) { return 'A ' + l; }));
+        var parts = [[]], size = 0;
+        all.forEach(function(l) {
+            l = l.substring(0, 160);
+            if (size + l.length + 4 > PART_CHARS && parts[parts.length - 1].length) { parts.push([]); size = 0; }
+            parts[parts.length - 1].push(l);
+            size += l.length + 4;
+        });
+        var n = Math.max(0, Math.min(parts.length - 1, parseInt(args.part, 10) || 0));
+        callback({status: 'ok', available: plugins.available(), part: n, parts: parts.length, lines: parts[n]});
         return true;
     }
     if (name === READ) {
