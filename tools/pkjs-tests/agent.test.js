@@ -710,7 +710,7 @@ var lastCalendarLimit = null;
 function withPlugins(fn) {
     var invoked = [];
     var subscriptions = 0;
-    var inNow = Math.round(Date.now() / 1000) + 3600;
+    var inNow = Math.round(Date.now() / 1000) + 300;   // soon, so it stays "today" whatever the time of day
     Pebble.enumeratePlugins = function() { return FAKE_PLUGINS; };
     Pebble.subscribeToSource = function(config) {
         subscriptions++;
