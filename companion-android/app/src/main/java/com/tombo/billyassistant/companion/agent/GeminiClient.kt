@@ -46,6 +46,9 @@ class GeminiClient(
 
     val primaryModel: String = preferredModel?.trim()?.takeIf { it.startsWith("gemini-") } ?: DEFAULT_MODEL
 
+    /** Watch Hub: where calls go when there's no key of the user's own (set by CompanionAgent). */
+    @Volatile var gateway: () -> com.tombo.billyassistant.companion.hub.Hub.Gateway? = { null }
+
     // Per-turn context; a GeminiClient serves one watch request at a time.
     private var turnContext: String = ""
     private var turnLatLng: Pair<Double, Double>? = null
@@ -134,11 +137,13 @@ class GeminiClient(
         extraContext: String = "",
         latitude: Double? = null,
         longitude: Double? = null,
+        /** Tools whose answer from the user's own Gemini account is the reply: shown as-is, never sent back to the model. */
+        directTools: Set<String> = emptySet(),
     ): CompanionAgentResult {
         turnContext = extraContext
         turnLatLng = if (latitude != null && longitude != null) latitude to longitude else null
         val key = normalizeApiKey(apiKey)
-        if (key.isBlank()) {
+        if (key.isBlank() && gateway() == null) {
             return CompanionAgentResult.Failed("Gemini API key is missing in Billy Companion.")
         }
         if (prompt.isBlank()) {
@@ -215,6 +220,17 @@ class GeminiClient(
                 }
                 execution.watchImage?.let { watchImage = it }
                 execution.watchWeatherCurrent?.let { watchWeather = it }
+                if (call.name in directTools) {
+                    val answer = execution.response.optString("gemini_answer").trim()
+                    if (answer.isNotEmpty()) {
+                        return CompanionAgentResult.Passed(
+                            text = answer.take(DIRECT_MAX_CHARS),
+                            watchImage = watchImage,
+                            watchWeatherCurrent = watchWeather,
+                            private = true,
+                        )
+                    }
+                }
                 execution.clarificationCard?.let { card ->
                     return CompanionAgentResult.Passed(
                         text = "",
@@ -396,7 +412,10 @@ class GeminiClient(
         var phase = "connect"
         var connection: HttpURLConnection? = null
         try {
-            val conn = URL("$BASE_URL$model:generateContent").openConnection() as HttpURLConnection
+            val hub = if (apiKey.isBlank()) gateway() else null
+            val conn = URL(
+                if (hub != null) "${hub.base("gemini")}/v1beta/models/$model:generateContent" else "$BASE_URL$model:generateContent",
+            ).openConnection() as HttpURLConnection
             connection = conn
             conn.requestMethod = "POST"
             conn.doOutput = true
@@ -405,7 +424,7 @@ class GeminiClient(
             // Streaming mode makes the body go out on write, so "send" and "wait" are separate.
             conn.setFixedLengthStreamingMode(bytes.size)
             conn.setRequestProperty("Content-Type", "application/json")
-            conn.setRequestProperty("x-goog-api-key", apiKey)
+            if (hub != null) conn.setRequestProperty("Authorization", "Bearer ${hub.token}") else conn.setRequestProperty("x-goog-api-key", apiKey)
 
             val t0 = SystemClock.elapsedRealtime()
             conn.connect()
@@ -426,7 +445,7 @@ class GeminiClient(
             call.put("bodyMs", SystemClock.elapsedRealtime() - t3)
             call.put("respBytes", text.toByteArray(Charsets.UTF_8).size)
             if (code !in 200..299) {
-                val message = friendlyError(code, text, model)
+                val message = friendlyError(code, text, model, viaHub = hub != null)
                 call.put("error", message.take(200))
                 return HttpResult.Error(code, message, "HTTP $code", retryable = code == 503)
             }
@@ -532,11 +551,15 @@ class GeminiClient(
         else -> "Gemini says this key is over its quota (429). Check your limits in Google AI Studio."
     }
 
-    private fun friendlyError(code: Int, raw: String, model: String): String {
+    private fun friendlyError(code: Int, raw: String, model: String, viaHub: Boolean = false): String {
         val message = runCatching { JSONObject(raw).optJSONObject("error")?.optString("message") }.getOrNull()
             ?.takeIf { it.isNotBlank() } ?: raw.ifBlank { "HTTP $code" }
         val lower = message.lowercase()
         return when {
+            code == 402 || "\"credits\"" in lower ->
+                "Your Watch Hub credits ran out. Add more in Billy Companion (Watch Hub, Manage account)."
+            code == 401 && viaHub ->
+                "This phone is no longer linked to Watch Hub. Sign in again in Billy Companion."
             code == 403 && "blocked" in lower ->
                 "Gemini API key is blocked. Allow the Generative Language API (and this app, if the key is restricted)."
             "api key not valid" in lower || "invalid authentication" in lower ->
@@ -586,6 +609,7 @@ class GeminiClient(
         val THINKING_LEVELS = setOf("minimal", "low", "medium", "high")
         private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models/"
         private const val MAX_STEPS = 6
+        private const val DIRECT_MAX_CHARS = 1200
         private const val MAX_OUTPUT_TOKENS = 4096
         private const val CONNECT_TIMEOUT_MS = 15_000
         private const val READ_TIMEOUT_MS = 25_000

@@ -35,6 +35,7 @@ import com.tombo.billyassistant.companion.google.GooglePeopleApiTools
 import com.tombo.billyassistant.companion.google.GooglePeopleResult
 import com.tombo.billyassistant.companion.google.GoogleTasksApiTools
 import com.tombo.billyassistant.companion.google.PlacesLookup
+import com.tombo.billyassistant.companion.hub.Hub
 import com.tombo.billyassistant.companion.profile.BillyUserProfileStore
 import com.tombo.billyassistant.companion.settings.SettingsStore
 import org.json.JSONObject
@@ -63,6 +64,15 @@ class CompanionAgent(
 
     private val adaptiveInfoLink = AdaptiveInfoLink { settingsStore.load().adaptiveInfoUrl }
 
+    // Google account tools (the user's own Google sign-in). Never used with Watch Hub: their results are private.
+    private val calendarTool = CalendarCompanionTool(tokenProvider)
+    private val tasksTool = GoogleTasksCompanionTool(GoogleTasksApiTools(tokenProvider))
+    private val workspaceTool = GoogleWorkspaceCompanionTool(
+        driveApiTools = GoogleDriveApiTools(tokenProvider),
+        gmailApiTools = GoogleGmailApiTools(tokenProvider),
+        peopleApiTools = people,
+    )
+
     private val tools = CompanionToolRegistry(
         listOf(
             ClarificationCompanionTool(optionLabelMaxChars = watchMediaSpec.pickerOptionChars) { "" },
@@ -81,18 +91,14 @@ class CompanionAgent(
             PhoneCompanionTool(
                 context,
                 navigationLinks = NavigationLinks(
-                    places = PlacesLookup { settingsStore.load().googleMapsApiKey },
+                    places = PlacesLookup({ settingsStore.load().googleMapsApiKey }, { Hub.gateway(context) }),
                     adaptiveInfo = adaptiveInfoLink,
                     handling = { settingsStore.load().navigationHandling },
                 ),
             ),
-            CalendarCompanionTool(tokenProvider),
-            GoogleTasksCompanionTool(GoogleTasksApiTools(tokenProvider)),
-            GoogleWorkspaceCompanionTool(
-                driveApiTools = GoogleDriveApiTools(tokenProvider),
-                gmailApiTools = GoogleGmailApiTools(tokenProvider),
-                peopleApiTools = people,
-            ),
+            calendarTool,
+            tasksTool,
+            workspaceTool,
             PhotoCompanionTool(context, watchMediaSpec, geminiClient) { settingsStore.load().geminiApiKey },
             MapCompanionTool(context, watchMediaSpec) { settingsStore.load().googleMapsApiKey },
             WebImageCompanionTool(watchMediaSpec),
@@ -102,12 +108,29 @@ class CompanionAgent(
         ),
     )
 
+    /**
+     * Watch Hub mode: no Gemini key of the user's own, so Billy's model calls go through the hub.
+     * Then nothing private goes into them: no Google account tools, notifications, saved profile
+     * or camera roll, and answers from the user's own Gemini account go straight to the watch.
+     */
+    private val hostedHidden: Set<String> by lazy {
+        (calendarTool.declarations + tasksTool.declarations + workspaceTool.declarations)
+            .map { it.optString("name") }.toSet() + HOSTED_HIDDEN
+    }
+
+    private var hosted = false
+
+    init {
+        geminiClient.gateway = { Hub.gateway(context) }
+    }
+
     fun answer(prompt: String): CompanionAgentResult {
         checkActive()
         val settings = settingsStore.load()
         if (prompt.isBlank()) return CompanionAgentResult.Failed("Prompt is blank.")
-        if (settings.geminiApiKey.isBlank()) {
-            return CompanionAgentResult.Failed("Billy needs a free Gemini key: open Billy Companion on your phone and do step 1.")
+        hosted = settings.geminiApiKey.isBlank() && Hub.gateway(context) != null
+        if (settings.geminiApiKey.isBlank() && !hosted) {
+            return CompanionAgentResult.Failed("Billy needs a free Gemini key (or Watch Hub): open Billy Companion on your phone and do step 1.")
         }
 
         var userText = prompt.trim()
@@ -147,12 +170,13 @@ class CompanionAgent(
         val result = geminiClient.generateWithTools(
             prompt = userText,
             apiKey = settings.geminiApiKey,
-            toolDeclarations = tools.declarations(),
+            toolDeclarations = if (hosted) withoutHidden(tools.declarations()) else tools.declarations(),
             toolExecutor = ::runTool,
             history = conversations.history(threadId),
             extraContext = buildContext(userText),
             latitude = location?.latitude,
             longitude = location?.longitude,
+            directTools = if (hosted) DIRECT_WITH_HUB else emptySet(),
         )
         com.tombo.billyassistant.companion.DebugFiles.note(context, "TIMING whole turn (model + tools, before sending to watch): ${System.currentTimeMillis() - turnStartedAt} ms")
         com.tombo.billyassistant.companion.DebugFiles.note(context, "=== shown on watch ===\n" + when (result) {
@@ -160,13 +184,29 @@ class CompanionAgent(
             is CompanionAgentResult.Failed -> "FAILED: " + result.reason
         })
         if (result is CompanionAgentResult.Passed) {
-            val recorded = result.text.ifBlank { result.clarificationCard?.question?.let { "(asked: $it)" }.orEmpty() }
+            // A private answer is not kept in the history the hub sees on the next turn.
+            val recorded = if (result.private) "(answered on the watch from the user's own Gemini account; not shown to Billy)"
+                else result.text.ifBlank { result.clarificationCard?.question?.let { "(asked: $it)" }.orEmpty() }
             conversations.record(threadId, userText, recorded, actions)
         }
         return result
     }
 
+    private fun withoutHidden(all: org.json.JSONArray): org.json.JSONArray {
+        val out = org.json.JSONArray()
+        for (i in 0 until all.length()) {
+            val d = all.optJSONObject(i) ?: continue
+            if (d.optString("name") !in hostedHidden) out.put(d)
+        }
+        return out
+    }
+
     private fun runTool(name: String, args: JSONObject): CompanionToolExecution {
+        if (hosted && name in hostedHidden) {
+            return CompanionToolExecution(
+                JSONObject().put("status", "error").put("summary", "$name isn't available with Watch Hub: the user's private data stays on their phone."),
+            )
+        }
         val execution = routed(name, args)
         val status = execution.response.optString("status", "ok")
         // Keep ids in the action note so follow-ups can reuse them.
@@ -223,11 +263,15 @@ class CompanionAgent(
                 "Billy's own notes below are partial: if they don't clearly answer a question about the user, use ask_my_gemini instead of saying you don't know. " +
                 "Never use it for general knowledge, science, news, or how-to questions: answer those yourself in text."
         }
-        profileStore.promptContext(prompt)?.let {
+        if (!hosted) profileStore.promptContext(prompt)?.let {
             parts += (if (linked) "Billy's own notes about the user (partial): " else "What Billy knows about the user (use when relevant, don't recite): ") + it
         }
         val granted = GoogleAuthStore(context).grantedScopes()
-        if (!granted.contains(GoogleApiScopes.CALENDAR)) {
+        if (hosted) {
+            parts += "Billy runs through Watch Hub: Gmail, Calendar, Tasks, Drive, notifications and Billy's saved notes aren't available to you. " +
+                "For anything about the user's own life, email, calendar or photos, use ask_my_gemini (its answer goes straight to the watch)" +
+                (if (linked) "." else "; it isn't linked yet, so tell the user to sign in to Gemini in Billy Companion.")
+        } else if (!granted.contains(GoogleApiScopes.CALENDAR)) {
             parts += "Google account is not connected yet; Google Calendar/Tasks/Gmail/Drive tools will ask the user to connect it."
         }
         return parts.joinToString("\n")
@@ -256,6 +300,11 @@ class CompanionAgent(
     }
 
     private companion object {
+        /** Tools that read private data on the phone; hidden from the model with Watch Hub. */
+        val HOSTED_HIDDEN = setOf("get_notifications", "reply_to_notification", "get_billy_user_profile", "find_photo")
+
+        /** With Watch Hub, these tools' answers from the user's own Gemini account go straight to the watch. */
+        val DIRECT_WITH_HUB = setOf("ask_my_gemini", "open_google_photos_search")
         const val PICKER_ANSWER = "BILLY_CLARIFICATION_ANSWER"
 
         /** The user asked for their own photos ("my photo of...", "pictures I took", "a selfie"). */
@@ -272,6 +321,8 @@ sealed interface CompanionAgentResult {
         val watchImage: WatchImage? = null,
         val watchWeatherCurrent: WatchWeatherCurrent? = null,
         val clarificationCard: ClarificationCard? = null,
+        /** Came straight from the user's own Gemini account (Watch Hub mode): not kept in the model's history. */
+        val private: Boolean = false,
     ) : CompanionAgentResult
     data class Failed(val reason: String) : CompanionAgentResult
 }

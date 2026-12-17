@@ -99,7 +99,10 @@ object MirrorBridge {
     /** A note from Pebble Maps (CMD_RELAY_OUT): kind, text, mode, flags. */
     fun onPebbleMaps(context: Context, kind: Int, text: String, mode: Int, flags: Int) {
         when (kind) {
-            PebbleMapsLink.RELAY_PREFS -> prefs(context).edit().putInt("pm_mirror", flags and 7).apply()
+            PebbleMapsLink.RELAY_PREFS -> {
+                prefs(context).edit().putInt("pm_mirror", flags and 7).apply()
+                PebbleMapsLink.sendHub(context)   // Pebble Maps is open now: give it the Watch Hub link if it doesn't have this one
+            }
             PebbleMapsLink.RELAY_NAVIGATE -> {
                 // A trip started on the watch: start Google Maps to the same place
                 val place = PebbleMapsLink.unpack(text) ?: return

@@ -46,5 +46,9 @@ dependencies {
     implementation("io.rebble.pebblekit2:client:1.2.0")
     implementation("androidx.activity:activity-ktx:1.12.1")
     implementation("com.google.android.gms:play-services-auth:21.6.0")
+    // Sign in with Google for Watch Hub (an ID token for the hub; basic profile only)
+    implementation("androidx.credentials:credentials:1.5.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
 }

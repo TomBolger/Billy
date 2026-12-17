@@ -46,6 +46,7 @@ object PebbleMapsLink {
     // CMD_MIRROR num
     const val MIRROR_GUIDE = 1
     const val MIRROR_ENDED = 2
+    const val MIRROR_HUB = 3      // Watch Hub link: url 0x1F token; empty text unlinks (Pebble Maps `hosted`)
 
     // CMD_RELAY_OUT num (from Pebble Maps)
     const val RELAY_PREFS = 1
@@ -113,6 +114,45 @@ object PebbleMapsLink {
                 KEY_NUM to PebbleDictionaryItem.Int32(MIRROR_ENDED),
             ),
         )
+    }
+
+    /**
+     * Hands Pebble Maps its Watch Hub link (or an empty one to unlink). Pebble Maps only hears it
+     * while it's open, so this is tried again each time Pebble Maps reports in, until it took this
+     * exact link. Never sent to people who never signed in to the hub.
+     */
+    fun sendHub(context: Context, force: Boolean = false) {
+        val app = context.applicationContext
+        val link = com.tombo.billyassistant.companion.hub.Hub.mapsLink(app)
+        val text = link?.let { it.url.trimEnd('/') + SEP + it.token }.orEmpty()
+        val prefs = app.getSharedPreferences("billy_hub_maps", Context.MODE_PRIVATE)
+        val sig = if (text.isEmpty()) "" else java.security.MessageDigest.getInstance("SHA-256")
+            .digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }.take(16)
+        if (!prefs.contains("sent") && text.isEmpty()) return
+        if (!force && prefs.getString("sent", null) == sig) return
+        if (text.toByteArray(Charsets.UTF_8).size > 118) {
+            Log.d(TAG, "Hub link too long for Pebble Maps")
+            return
+        }
+        scope.launch {
+            val sender = DefaultPebbleSender(app)
+            try {
+                val payload = mapOf(
+                    KEY_CMD to PebbleDictionaryItem.Int32(CMD_MIRROR),
+                    KEY_NUM to PebbleDictionaryItem.Int32(MIRROR_HUB),
+                    KEY_TEXT to PebbleDictionaryItem.Text(text),
+                )
+                val watches = PebbleWatchStore(app).lastWatch()?.let { listOf(it) }
+                val results = if (watches == null) sender.sendDataToPebble(APP_UUID, payload) else sender.sendDataToPebble(APP_UUID, payload, watches)
+                if (!results.isNullOrEmpty() && results.values.all { it is TransmissionResult.Success }) {
+                    prefs.edit().putString("sent", sig).apply()
+                }
+            } catch (e: Exception) {
+                Log.d(TAG, "Pebble Maps hub link failed: ${e.message}")
+            } finally {
+                sender.close()
+            }
+        }
     }
 
     private fun openAndSend(app: Context, payload: Map<UInt, PebbleDictionaryItem>, delayMs: Long) {

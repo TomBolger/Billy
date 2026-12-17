@@ -146,6 +146,51 @@ class MainActivity : ComponentActivity() {
             content.addView(row(button("Get the watch app", primary = false) { open(RELEASES_URL) }))
         }
 
+        card("Watch Hub (no keys needed)") {
+            val hub = com.tombo.billyassistant.companion.hub.Hub.state(this@MainActivity)
+            if (!hub.signedIn) {
+                addView(text(
+                    "Optional. Instead of making your own Gemini and Google Maps keys, sign in to Watch Hub and prepay credits at cost. " +
+                        "Billy, the AdaptiveInfo watchface and Pebble Maps then use the hub's keys. Your email, calendar and other " +
+                        "personal data never go to the hub: answers from your own Gemini account go straight from this phone to your watch.",
+                    14f, COLOR_MUTED,
+                ))
+                addView(row(button("Sign in with Google") { hubSignIn() }))
+            } else {
+                addView(text("Signed in as ${hub.email.ifBlank { "your Google account" }}.", 15f, COLOR_TEXT))
+                addView(text(
+                    if (hub.balance.isBlank()) "Balance: tap Refresh." else "Balance: ${hub.balance}",
+                    15f, COLOR_GOOD, bold = true,
+                ).padTop(4))
+                val ownKeys = settingsStore.load().let { s -> listOfNotNull("Gemini".takeIf { s.geminiApiKey.isNotBlank() }, "Google Maps".takeIf { s.googleMapsApiKey.isNotBlank() }) }
+                if (ownKeys.isNotEmpty()) {
+                    addView(text("Billy uses your own ${ownKeys.joinToString(" and ")} key while it's saved below; the hub covers the rest.", 13f, COLOR_MUTED).padTop(4))
+                }
+                addView(android.widget.CheckBox(this@MainActivity).apply {
+                    text = "Use with the AdaptiveInfo watchface"
+                    setTextColor(COLOR_TEXT)
+                    isChecked = hub.useFace
+                    setOnCheckedChangeListener { _, on -> com.tombo.billyassistant.companion.hub.Hub.setUse(this@MainActivity, com.tombo.billyassistant.companion.hub.Hub.App.FACE, on) }
+                })
+                addView(android.widget.CheckBox(this@MainActivity).apply {
+                    text = "Use with Pebble Maps"
+                    setTextColor(COLOR_TEXT)
+                    isChecked = hub.useMaps
+                    setOnCheckedChangeListener { _, on ->
+                        com.tombo.billyassistant.companion.hub.Hub.setUse(this@MainActivity, com.tombo.billyassistant.companion.hub.Hub.App.MAPS, on)
+                        com.tombo.billyassistant.companion.pebble.PebbleMapsLink.sendHub(this@MainActivity, force = true)
+                    }
+                })
+                addView(text("The watch apps pick up the link the next time they open.", 13f, COLOR_MUTED))
+                addView(row(
+                    button("Manage account") { hubAccount() },
+                    button("Refresh", primary = false) { hubRefresh() },
+                    button("Sign out", primary = false) { hubSignOut() },
+                ))
+            }
+            addView(status(hubStatus))
+        }
+
         card("1  Gemini API key") {
             val settings = settingsStore.load()
             if (settings.geminiApiKey.isBlank()) {
@@ -472,7 +517,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun missingSteps(): List<String> = buildList {
-        if (settingsStore.load().geminiApiKey.isBlank()) add("Gemini key")
+        if (settingsStore.load().geminiApiKey.isBlank() && com.tombo.billyassistant.companion.hub.Hub.gateway(this@MainActivity) == null) add("Gemini key")
         if (!hasLocation()) add("Location")
     }
 
@@ -737,6 +782,89 @@ class MainActivity : ComponentActivity() {
             Manifest.permission.SEND_SMS,
             Manifest.permission.CALL_PHONE,
         ) + photoPermissions() + (if (Build.VERSION.SDK_INT >= 33) listOf(Manifest.permission.POST_NOTIFICATIONS) else emptyList())).filterNot(::granted)
+
+    // ---- Watch Hub ---------------------------------------------------------------
+
+    private var hubStatus = ""
+
+    private fun hubSignIn() {
+        hubStatus = "Signing in…"
+        render()
+        lifecycleScope.launch {
+            val hub = com.tombo.billyassistant.companion.hub.Hub
+            val clientId = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { hub.webClientId() }
+            if (clientId == null) {
+                hubStatus = "✗ Watch Hub isn't open yet (no sign-in set up). Try again later."
+                render()
+                return@launch
+            }
+            val idToken = try {
+                val option = com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption.Builder(clientId).build()
+                val request = androidx.credentials.GetCredentialRequest.Builder().addCredentialOption(option).build()
+                val credential = androidx.credentials.CredentialManager.create(this@MainActivity).getCredential(this@MainActivity, request).credential
+                if (credential is androidx.credentials.CustomCredential &&
+                    credential.type == com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+                ) {
+                    com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.createFrom(credential.data).idToken
+                } else null
+            } catch (e: androidx.credentials.exceptions.GetCredentialCancellationException) {
+                hubStatus = ""
+                render()
+                return@launch
+            } catch (e: Exception) {
+                hubStatus = "✗ Google sign-in didn't finish (${e.message ?: e.javaClass.simpleName})."
+                render()
+                return@launch
+            }
+            if (idToken == null) {
+                hubStatus = "✗ Google didn't give Billy a sign-in."
+                render()
+                return@launch
+            }
+            val outcome = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { hub.signIn(this@MainActivity, idToken) }
+            hubStatus = when (outcome) {
+                is com.tombo.billyassistant.companion.hub.Hub.Outcome.Ok -> "✓ ${outcome.message} Add credits with Manage account."
+                is com.tombo.billyassistant.companion.hub.Hub.Outcome.Failed -> "✗ ${outcome.message}"
+            }
+            if (outcome is com.tombo.billyassistant.companion.hub.Hub.Outcome.Ok) {
+                com.tombo.billyassistant.companion.pebble.PebbleMapsLink.sendHub(this@MainActivity, force = true)
+            }
+            render()
+        }
+    }
+
+    private fun hubRefresh() {
+        Thread {
+            val outcome = com.tombo.billyassistant.companion.hub.Hub.refreshBalance(this)
+            runOnUiThread {
+                hubStatus = if (outcome is com.tombo.billyassistant.companion.hub.Hub.Outcome.Failed) "✗ ${outcome.message}" else ""
+                render()
+            }
+        }.start()
+    }
+
+    private fun hubAccount() {
+        Thread {
+            val outcome = com.tombo.billyassistant.companion.hub.Hub.accountLink(this)
+            runOnUiThread {
+                when (outcome) {
+                    is com.tombo.billyassistant.companion.hub.Hub.Outcome.Ok -> open(outcome.message)
+                    is com.tombo.billyassistant.companion.hub.Hub.Outcome.Failed -> { hubStatus = "✗ ${outcome.message}"; render() }
+                }
+            }
+        }.start()
+    }
+
+    private fun hubSignOut() {
+        Thread {
+            com.tombo.billyassistant.companion.hub.Hub.signOut(this)
+            com.tombo.billyassistant.companion.pebble.PebbleMapsLink.sendHub(this, force = true)
+            runOnUiThread {
+                hubStatus = "Signed out. The watch apps stop using the hub the next time they open."
+                render()
+            }
+        }.start()
+    }
 
     // ---- view helpers -----------------------------------------------------------
 

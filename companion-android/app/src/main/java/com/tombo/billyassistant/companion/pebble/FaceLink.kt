@@ -27,7 +27,7 @@ import java.util.concurrent.ConcurrentHashMap
  * them to the face's phone code. Billy asks the user's own signed-in Gemini (GeminiAccountBridge), only
  * when the user allowed the watchface to use it. Nothing goes to any server but Google's Gemini.
  *
- * Kinds: HELLO -> HELLO_BACK {version, gemini, allowed}; ASK {q} -> ACK, then ANSWER {text} or {error}.
+ * Kinds: HELLO -> HELLO_BACK {version, gemini, allowed, hub?: {url, token}}; ASK {q} -> ACK, then ANSWER {text} or {error}.
  * Text is JSON in parts of at most 400 bytes (cxPart of cxOf), put back together by cxId.
  */
 object FaceLink {
@@ -119,6 +119,8 @@ object FaceLink {
             .put("version", UpdateCheck.installedVersionName(context))
             .put("gemini", state)
             .put("allowed", isAllowed(context))
+            // Watch Hub link for the face (its own device token); left out when signed out, which unlinks the face.
+            .apply { com.tombo.billyassistant.companion.hub.Hub.faceLink(context)?.let { put("hub", com.tombo.billyassistant.companion.hub.Hub.toJson(it)) } }
     }
 
     private fun answer(context: Context, question: String): JSONObject {

@@ -13,15 +13,22 @@ data class ResolvedPlace(
     val longitude: Double,
 )
 
-/** Finds the one place Google means by some text, with the user's Google Maps key (Places API, Text Search). */
-class PlacesLookup(private val apiKeyProvider: () -> String) {
-    fun hasKey(): Boolean = apiKeyProvider().isNotBlank()
+/**
+ * Finds the one place Google means by some text, with the user's Google Maps key (Places API, Text
+ * Search), or through Watch Hub when there's no key of their own.
+ */
+class PlacesLookup(
+    private val apiKeyProvider: () -> String,
+    private val gatewayProvider: () -> com.tombo.billyassistant.companion.hub.Hub.Gateway? = { null },
+) {
+    fun hasKey(): Boolean = apiKeyProvider().isNotBlank() || gatewayProvider() != null
 
     /** The place a navigation should go to, near where the user is. Null without a key, or when nothing matches. */
     fun resolvePlace(query: String, latitude: Double?, longitude: Double?): ResolvedPlace? {
         val key = apiKeyProvider().trim()
+        val hub = if (key.isBlank()) gatewayProvider() else null
         val cleanQuery = query.trim()
-        if (key.isBlank() || cleanQuery.isBlank()) return null
+        if ((key.isBlank() && hub == null) || cleanQuery.isBlank()) return null
         val body = JSONObject().put("textQuery", cleanQuery).put("pageSize", 1)
         if (latitude != null && longitude != null && latitude in -90.0..90.0 && longitude in -180.0..180.0) {
             body.put(
@@ -34,13 +41,14 @@ class PlacesLookup(private val apiKeyProvider: () -> String) {
                 ),
             )
         }
-        val connection = (URL("https://places.googleapis.com/v1/places:searchText").openConnection() as HttpURLConnection).apply {
+        val endpoint = if (hub != null) "${hub.base("places")}/v1/places:searchText" else "https://places.googleapis.com/v1/places:searchText"
+        val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 8_000
             readTimeout = 8_000
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
-            setRequestProperty("X-Goog-Api-Key", key)
+            if (hub != null) setRequestProperty("Authorization", "Bearer ${hub.token}") else setRequestProperty("X-Goog-Api-Key", key)
             setRequestProperty("X-Goog-FieldMask", "places.id,places.displayName,places.formattedAddress,places.location")
         }
         try {
