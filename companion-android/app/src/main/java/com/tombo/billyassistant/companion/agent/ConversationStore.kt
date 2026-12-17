@@ -34,6 +34,11 @@ class ConversationStore(context: Context) {
         return contents
     }
 
+    /** Forgets every conversation (on Watch Hub sign-in, so earlier private answers never reach the hub). */
+    fun clear() {
+        prefs.edit().clear().apply()
+    }
+
     fun record(threadId: String?, user: String, model: String, actions: List<String>) {
         if (threadId.isNullOrBlank() || user.isBlank()) return
         val turns = load(threadId)

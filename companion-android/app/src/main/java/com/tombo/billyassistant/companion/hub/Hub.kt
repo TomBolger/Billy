@@ -119,6 +119,8 @@ object Hub {
                 .putLong("balance_at", System.currentTimeMillis())
                 .apply()
             cached = null
+            // Billy's chat history may hold answers made with private tools before; the hub must never see them.
+            com.tombo.billyassistant.companion.agent.ConversationStore(context).clear()
             Outcome.Ok("Signed in as ${account.optString("email")}.")
         } catch (e: Exception) {
             Outcome.Failed("Could not reach the hub (${e.message ?: e.javaClass.simpleName}).")
