@@ -42,7 +42,7 @@ object GeminiAccountBridge {
     enum class State { OFF, NOT_SIGNED_IN, WORKING, NEEDS_ATTENTION }
 
     sealed class Reply {
-        data class Answer(val text: String, val imageUrls: List<String>) : Reply()
+        data class Answer(val text: String, val imageUrls: List<String>, val chatId: String? = null) : Reply()
         data class Failed(val reason: String) : Reply()
     }
 
@@ -129,8 +129,12 @@ object GeminiAccountBridge {
 
     // ---- asking -----------------------------------------------------------------
 
-    /** Ask the user's Gemini. Blocking; never call on the main thread. */
-    fun ask(context: Context, question: String): Reply {
+    /**
+     * Ask the user's Gemini. Blocking; never call on the main thread. [timeoutMs]: how long to wait
+     * (questions that read Gmail can take a minute). [forget]: delete the chat from the user's Gemini
+     * history afterwards (the watchface's regular questions shouldn't fill it up).
+     */
+    fun ask(context: Context, question: String, timeoutMs: Long = TIMEOUT_MS, forget: Boolean = false): Reply {
         if (Looper.myLooper() == Looper.getMainLooper()) return Reply.Failed("Called on the main thread.")
         when (state(context)) {
             State.OFF -> return Reply.Failed("The Gemini account link is turned off in Billy Companion.")
@@ -143,15 +147,78 @@ object GeminiAccountBridge {
         val app = context.applicationContext
         val reply = synchronized(lock) {
             val started = System.currentTimeMillis()
-            val first = request(app, question, TIMEOUT_MS)
-            val left = TIMEOUT_MS - (System.currentTimeMillis() - started)
+            val first = request(app, question, timeoutMs)
+            val left = timeoutMs - (System.currentTimeMillis() - started)
             // An old page can hold expired tokens: reload once and retry if there's time.
             val pageProblem = first is Reply.Failed && (first.reason == "signed_out" || first.reason.startsWith("Gemini returned HTTP"))
             if (pageProblem && left > 8_000) request(app, question, left) else first
         }
         record(app, reply)
+        if (forget && reply is Reply.Answer && reply.chatId != null) {
+            queueDelete(app, reply.chatId)
+            tidy(app)
+        }
         return reply
     }
+
+    // ---- chats started only for the watchface: deleted afterwards ---------------------
+
+    private const val DELETE_KEEP = 30
+    private const val DELETE_RPC = "GzXR5e"
+
+    private fun queueDelete(context: Context, chatId: String) {
+        val p = prefs(context)
+        val list = p.getString("to_delete", "").orEmpty().split(',').filter { it.isNotBlank() }.toMutableList()
+        if (chatId !in list) list += chatId
+        p.edit().putString("to_delete", list.takeLast(DELETE_KEEP).joinToString(",")).apply()
+    }
+
+    fun chatsToDelete(context: Context): Int =
+        prefs(context).getString("to_delete", "").orEmpty().split(',').count { it.isNotBlank() }
+
+    /** Deletes the waiting chats one at a time; stops at the first failure and tries again next time. */
+    fun tidy(context: Context) {
+        if (Looper.myLooper() == Looper.getMainLooper()) return
+        val app = context.applicationContext
+        synchronized(lock) {
+            while (true) {
+                val list = prefs(app).getString("to_delete", "").orEmpty().split(',').filter { it.isNotBlank() }
+                val chatId = list.firstOrNull() ?: return
+                val raw = runInPage(app, 15_000L) { id -> deleteScript(id, chatId) } ?: return
+                val status = runCatching { JSONObject(raw).optInt("status") }.getOrDefault(0)
+                if (status != 200) return
+                prefs(app).edit()
+                    .putString("to_delete", list.drop(1).joinToString(","))
+                    .putInt("deleted", prefs(app).getInt("deleted", 0) + 1)
+                    .apply()
+            }
+        }
+    }
+
+    private fun deleteScript(id: Int, chatId: String): String = PICK_MODEL_JS + "\n" + """
+        (async function() {
+          const send = (o) => BillyBridge.onResult($id, JSON.stringify(o));
+          try {
+            const w = window.WIZ_global_data;
+            if (!w || !w.SNlM0e || location.host !== 'gemini.google.com') { send({error: 'signed_out'}); return; }
+            const lang = ${JSONObject.quote(Locale.getDefault().language.ifBlank { "en" })};
+            const params = new URLSearchParams({rpcids: '$DELETE_RPC', 'source-path': '/app', hl: lang, _reqid: String(10000 + Math.floor(Math.random() * 90000)), rt: 'c'});
+            if (w.cfb2h) params.set('bl', w.cfb2h);
+            if (w.FdrFJe) params.set('f.sid', w.FdrFJe);
+            const headers = {
+              'Content-Type': 'application/x-www-form-urlencoded;charset=utf-8',
+              'X-Same-Domain': '1',
+              'x-goog-ext-525001261-jspb': JSON.stringify([1,null,null,null,null,null,null,null,[4,5,6,8],null,null,null,null,null,null,null,window.__billySession]),
+              'x-goog-ext-73010989-jspb': '[0]'
+            };
+            const body = new URLSearchParams({at: w.SNlM0e, 'f.req': JSON.stringify([[['$DELETE_RPC', JSON.stringify([${JSONObject.quote(chatId)}]), null, 'generic']]])});
+            const res = await fetch('/_/BardChatUi/data/batchexecute?' + params.toString(), {method: 'POST', credentials: 'include', headers: headers, body: body});
+            send({status: res.status});
+          } catch (e) {
+            send({error: String((e && e.message) || e)});
+          }
+        })();
+    """.trimIndent()
 
     /**
      * Start loading Gemini (and picking its fast model) while Billy is still
@@ -226,7 +293,7 @@ object GeminiAccountBridge {
         if (parsed.text.isBlank() && parsed.imageUrls.isEmpty()) {
             return Reply.Failed(parsed.errorCode?.let { "Gemini error code $it." } ?: "Empty answer (Google may have changed the website).")
         }
-        return Reply.Answer(parsed.text, parsed.imageUrls)
+        return Reply.Answer(parsed.text, parsed.imageUrls, parsed.chatId)
     }
 
     private fun record(context: Context, reply: Reply) {

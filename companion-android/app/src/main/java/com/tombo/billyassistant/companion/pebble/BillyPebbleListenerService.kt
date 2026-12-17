@@ -56,6 +56,12 @@ class BillyPebbleListenerService : BasePebbleListenerService() {
             }
             return ReceiveResult.Ack
         }
+        if (watchappUUID == FaceLink.APP_UUID && FaceLink.isForBilly(data)) {
+            // The AdaptiveInfo watchface asking for the user's Gemini, passed on by the watch
+            PebbleWatchStore(this).saveLastWatch(watch)
+            FaceLink.onMessage(this, data, watch)
+            return ReceiveResult.Ack
+        }
         if (watchappUUID != BillyPebbleProtocol.APP_UUID) {
             return ReceiveResult.Nack
         }

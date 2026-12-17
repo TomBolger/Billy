@@ -320,6 +320,22 @@ class MainActivity : ComponentActivity() {
                     addView(row(button("Use Chrome's sign-in (root)", primary = false) { importChromeSignIn() }))
                 }
             }
+            if (signedIn) {
+                val shared = com.tombo.billyassistant.companion.pebble.FaceLink.isAllowed(this@MainActivity)
+                addView(text(
+                    "AdaptiveInfo watchface: " + if (shared) {
+                        "✓ can ask your Gemini for its cards (your email, calendar and plans). The answers go straight to your watch through Bluetooth, never to any other server, and those chats are deleted from your Gemini history."
+                    } else {
+                        "can't use your Gemini. Turn this on to let the watchface ask it about your email, calendar and plans for its cards, privately: answers go straight to your watch through Bluetooth."
+                    },
+                    14f,
+                    COLOR_MUTED,
+                ).padTop(8))
+                addView(row(button(if (shared) "Stop sharing with the watchface" else "Share with the watchface", primary = !shared) {
+                    com.tombo.billyassistant.companion.pebble.FaceLink.setAllowed(this@MainActivity, !shared)
+                    render()
+                }))
+            }
             GeminiAccountBridge.lastModel.takeIf { it.isNotBlank() && signedIn }?.let {
                 addView(text("Last answer used: $it", 13f, COLOR_MUTED).padTop(6))
             }

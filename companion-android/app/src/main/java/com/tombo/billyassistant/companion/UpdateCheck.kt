@@ -35,7 +35,7 @@ object UpdateCheck {
         if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
     }.getOrDefault(1L)
 
-    private fun installedVersionName(context: Context): String = runCatching {
+    fun installedVersionName(context: Context): String = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
     }.getOrDefault("")
 
