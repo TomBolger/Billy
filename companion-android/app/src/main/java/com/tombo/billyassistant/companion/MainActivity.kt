@@ -463,6 +463,19 @@ class MainActivity : ComponentActivity() {
                 if (bits and pm.FROM_PHONE != 0 && !com.tombo.billyassistant.companion.phone.BillyNotificationListener.isEnabled(this@MainActivity)) {
                     addView(text("To mirror trips you start in Google Maps, turn on \"Notifications & music\" in step 2 (Billy reads Google Maps' directions from its notification).", 13f, COLOR_WARN).padTop(4))
                 }
+                if (bits and pm.FROM_PHONE != 0) {
+                    val seeing = com.tombo.billyassistant.companion.navigation.MapsDestinationWatcher.isEnabled(this@MainActivity)
+                    addView(text(
+                        if (seeing) "Trips you start in Google Maps: Billy sees where they go, so Pebble Maps shows the same route, with its line."
+                        else "Trips you start in Google Maps: Pebble Maps shows Google Maps' turns but no route line, because Google Maps doesn't say where it's going. " +
+                            "Let Billy read the destination from Google Maps' directions screen (Accessibility, Billy: Google Maps destination for your watch). " +
+                            "Billy reads only Google Maps, and the destination goes only to Google and your watch.",
+                        13f, if (seeing) COLOR_MUTED else COLOR_WARN,
+                    ).padTop(4))
+                    if (!seeing) addView(row(button("Open Accessibility settings", primary = false) {
+                        runCatching { startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                    }))
+                }
             }
             card("Other watch apps (optional)") {
                 addView(text("AdaptiveInfo watchface: paste the connector link from the watchface's settings (Connector, Make a connector link). Then ask Billy what's on your watchface, have it put something there, or change it (\"show the weather bigger\"). Treat the link like a password.", 14f, COLOR_MUTED))
@@ -510,6 +523,7 @@ class MainActivity : ComponentActivity() {
                         "Billy turn reports (last 30; timings and device state, no prompts or answers)" to DiagnosticsLog.file(this@MainActivity),
                         "Pebble plugins Billy can see" to com.tombo.billyassistant.companion.agent.tools.PluginCatalog.debugFile(this@MainActivity),
                         "Google Maps navigation, as Billy last read it (Mirror mode)" to com.tombo.billyassistant.companion.navigation.GoogleMapsNav.lastSeenFile(this@MainActivity),
+                        "Google Maps destination, as Billy last read it (Mirror mode)" to com.tombo.billyassistant.companion.navigation.MapsDestinationWatcher.debugFile(this@MainActivity),
                     ))
                     toastStatus(if (name != null) "Saved to Downloads as $name" else "Nothing to save yet.")
                 }))

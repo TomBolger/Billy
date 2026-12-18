@@ -24,12 +24,16 @@ class PlacesLookup(
     fun hasKey(): Boolean = apiKeyProvider().isNotBlank() || gatewayProvider() != null
 
     /** The place a navigation should go to, near where the user is. Null without a key, or when nothing matches. */
-    fun resolvePlace(query: String, latitude: Double?, longitude: Double?): ResolvedPlace? {
+    fun resolvePlace(query: String, latitude: Double?, longitude: Double?): ResolvedPlace? =
+        candidates(query, latitude, longitude, 1).firstOrNull()
+
+    /** Up to [count] places that match, best first. Empty without a key, or when nothing matches. */
+    fun candidates(query: String, latitude: Double?, longitude: Double?, count: Int): List<ResolvedPlace> {
         val key = apiKeyProvider().trim()
         val hub = if (key.isBlank()) gatewayProvider() else null
         val cleanQuery = query.trim()
-        if ((key.isBlank() && hub == null) || cleanQuery.isBlank()) return null
-        val body = JSONObject().put("textQuery", cleanQuery).put("pageSize", 1)
+        if ((key.isBlank() && hub == null) || cleanQuery.isBlank()) return emptyList()
+        val body = JSONObject().put("textQuery", cleanQuery).put("pageSize", count.coerceIn(1, 10))
         if (latitude != null && longitude != null && latitude in -90.0..90.0 && longitude in -180.0..180.0) {
             body.put(
                 "locationBias",
@@ -53,20 +57,25 @@ class PlacesLookup(
         }
         try {
             OutputStreamWriter(connection.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
-            if (connection.responseCode !in 200..299) return null
+            if (connection.responseCode !in 200..299) return emptyList()
             val text = connection.inputStream.bufferedReader().use { it.readText() }
-            val place = JSONObject(text).optJSONArray("places")?.optJSONObject(0) ?: return null
-            val location = place.optJSONObject("location") ?: return null
-            val lat = location.optDouble("latitude", Double.NaN)
-            val lng = location.optDouble("longitude", Double.NaN)
-            if (lat.isNaN() || lng.isNaN()) return null
-            return ResolvedPlace(
-                placeId = place.optString("id"),
-                name = place.optJSONObject("displayName")?.optString("text").orEmpty().ifBlank { cleanQuery },
-                address = place.optString("formattedAddress"),
-                latitude = lat,
-                longitude = lng,
-            )
+            val places = JSONObject(text).optJSONArray("places") ?: return emptyList()
+            return (0 until places.length()).mapNotNull { i ->
+                val place = places.optJSONObject(i) ?: return@mapNotNull null
+                val location = place.optJSONObject("location") ?: return@mapNotNull null
+                val lat = location.optDouble("latitude", Double.NaN)
+                val lng = location.optDouble("longitude", Double.NaN)
+                if (lat.isNaN() || lng.isNaN()) return@mapNotNull null
+                ResolvedPlace(
+                    placeId = place.optString("id"),
+                    name = place.optJSONObject("displayName")?.optString("text").orEmpty().ifBlank { cleanQuery },
+                    address = place.optString("formattedAddress"),
+                    latitude = lat,
+                    longitude = lng,
+                )
+            }
+        } catch (e: Exception) {
+            return emptyList()
         } finally {
             connection.disconnect()
         }

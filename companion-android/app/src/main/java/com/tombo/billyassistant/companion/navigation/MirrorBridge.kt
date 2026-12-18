@@ -5,8 +5,11 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import android.service.notification.StatusBarNotification
+import com.tombo.billyassistant.companion.google.PlacesLookup
 import com.tombo.billyassistant.companion.google.ResolvedPlace
+import com.tombo.billyassistant.companion.hub.Hub
 import com.tombo.billyassistant.companion.pebble.PebbleMapsLink
+import com.tombo.billyassistant.companion.settings.SettingsStore
 import com.tombo.billyassistant.companion.phone.LaunchActivity
 import org.json.JSONObject
 
@@ -33,7 +36,7 @@ object MirrorBridge {
 
     enum class Origin { BILLY, WATCH, PHONE }
 
-    private data class Session(val origin: Origin, val follow: Boolean, var lastGuide: String = "", var lastSent: Long = 0, var delivered: Boolean = false)
+    private data class Session(val origin: Origin, var follow: Boolean, var lastGuide: String = "", var lastSent: Long = 0, var delivered: Boolean = false)
 
     @Volatile private var session: Session? = null
     @Volatile private var oursUntil = 0L          // Billy or the watch just started Google Maps: that trip is already handled
@@ -135,18 +138,14 @@ object MirrorBridge {
             // closes so the next trip started on the phone mirrors again.
             if (now < oursUntil || now < phoneOnlyUntil) { oursUntil = 0; phoneOnlyUntil = 0; return }
             if (!pebbleMapsWants(context, FROM_PHONE)) return
-            // A trip started on the phone: Pebble Maps opens and follows Google Maps' directions
+            // A trip started on the phone. If Google Maps showed where it's going, Pebble Maps plans the
+            // same trip itself (with its route line); if not, it follows Google Maps' directions.
             val fresh = Session(Origin.PHONE, follow = true)
             s = fresh
             session = fresh
-            PebbleMapsLink.go(
-                context, PebbleMapsLink.packQuery("Google Maps"), 0, PebbleMapsLink.GO_FOLLOW or PebbleMapsLink.GO_PHONE_NAV,
-                waitForAnswer = false,
-            ) {
-                // Pebble Maps is open now: give it the newest directions right away (ones sent while it
-                // was still opening were lost)
-                if (session === fresh) latest?.let { g -> sendGuide(context, fresh, g) }
-            }
+            val seen = MapsDestinationWatcher.take()
+            val app = context.applicationContext
+            Thread { startPhoneTrip(app, fresh, seen) }.start()
         }
         if (s.origin == Origin.PHONE && s.lastSent == 0L && !s.delivered) return   // still opening; sent on delivery
         if (!s.follow || guidance == null) return
@@ -154,6 +153,69 @@ object MirrorBridge {
         if (guidance.key == s.lastGuide && now - s.lastSent < GUIDE_REPEAT_MS) return
         if (!changed && now - s.lastSent < GUIDE_EVERY_MS) return
         sendGuide(context, s, guidance)
+    }
+
+    private val HOME_OR_WORK = Regex("""^(home|work)$""", RegexOption.IGNORE_CASE)
+
+    private fun startPhoneTrip(context: Context, s: Session, seen: MapsDestinationWatcher.Seen?) {
+        val place = seen?.takeUnless { HOME_OR_WORK.matches(it.text) }?.let { findPlace(context, it.text) }
+        if (session !== s) return
+        MapsDestinationWatcher.log(
+            context,
+            "destination read: ${seen?.text ?: "(none)"} (${seen?.mode ?: "-"})\nwatch got: " +
+                (place?.let { "${it.name}, ${it.address}" } ?: "Google Maps' directions to follow"),
+        )
+        if (place != null) {
+            // The watch routes there itself; the phone is already navigating, so it doesn't start it again
+            s.follow = false
+            PebbleMapsLink.go(context, PebbleMapsLink.pack(place), PebbleMapsLink.modeOf(seen.mode), PebbleMapsLink.GO_PHONE_NAV, waitForAnswer = false)
+            return
+        }
+        // "Home" and "Work" go by name: Pebble Maps uses its favorite with that name when it has one,
+        // and follows Google Maps' directions otherwise
+        val name = seen?.text?.takeIf { HOME_OR_WORK.matches(it) } ?: "Google Maps"
+        PebbleMapsLink.go(
+            context, PebbleMapsLink.packQuery(name), PebbleMapsLink.modeOf(seen?.mode ?: "drive"),
+            PebbleMapsLink.GO_FOLLOW or PebbleMapsLink.GO_PHONE_NAV, waitForAnswer = false,
+        ) {
+            // Pebble Maps is open now: give it the newest directions right away (ones sent while it
+            // was still opening were lost)
+            if (session === s) latest?.let { g -> sendGuide(context, s, g) }
+        }
+    }
+
+    /**
+     * The place Google Maps is navigating to: of the matches for its name near you, the one whose
+     * distance fits the trip length Google Maps shows (roads are longer than a straight line).
+     */
+    private fun findPlace(context: Context, text: String): ResolvedPlace? {
+        val here = runCatching { com.tombo.billyassistant.companion.agent.tools.currentAndroidLocation(context) }.getOrNull()
+        val lookup = PlacesLookup(
+            { if (Hub.prefersHub(context)) "" else SettingsStore(context).load().googleMapsApiKey },
+            { Hub.gateway(context) },
+        )
+        val found = runCatching { lookup.candidates(text, here?.latitude, here?.longitude, 5) }.getOrDefault(emptyList())
+        if (found.isEmpty()) return null
+        val trip = latest?.remaining?.let { tripMeters(it) }
+        if (here == null || trip == null) return found.first()
+        return found.map { p ->
+            val d = FloatArray(1)
+            android.location.Location.distanceBetween(here.latitude, here.longitude, p.latitude, p.longitude, d)
+            p to d[0].toDouble()
+        }.filter { (_, straight) -> straight <= trip * 1.1 + 300 }
+            .minByOrNull { (_, straight) -> kotlin.math.abs(straight * 1.3 - trip) }?.first
+    }
+
+    /** "12 min · 3.4 mi" -> meters, or null. */
+    internal fun tripMeters(text: String): Double? {
+        val m = Regex("""(\d+(?:[.,]\d+)?)\s*(mi|km|ft|m)\b""", RegexOption.IGNORE_CASE).find(text) ?: return null
+        val n = m.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return null
+        return when (m.groupValues[2].lowercase()) {
+            "mi" -> n * 1609.344
+            "km" -> n * 1000
+            "ft" -> n * 0.3048
+            else -> n
+        }
     }
 
     private fun sendGuide(context: Context, s: Session, g: GoogleMapsNav.Guidance) {

@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Billy Companion</string>
+    <string name="maps_destination_description">Lets Billy Companion see where a trip you start in Google Maps is going, so Pebble Maps on your watch can show the same route. Billy reads only Google Maps\' directions screen, and the destination goes only to Google (to find the place) and to your watch.</string>
 </resources>
