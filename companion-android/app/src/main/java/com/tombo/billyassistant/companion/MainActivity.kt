@@ -164,8 +164,14 @@ class MainActivity : ComponentActivity() {
                 ).padTop(4))
                 val ownKeys = settingsStore.load().let { s -> listOfNotNull("Gemini".takeIf { s.geminiApiKey.isNotBlank() }, "Google Maps".takeIf { s.googleMapsApiKey.isNotBlank() }) }
                 if (ownKeys.isNotEmpty()) {
-                    addView(text("Billy uses your own ${ownKeys.joinToString(" and ")} key while it's saved below; the hub covers the rest.", 13f, COLOR_MUTED).padTop(4))
+                    addView(text(if (hub.preferHub) "Billy uses Watch Hub; your ${ownKeys.joinToString(" and ")} key stays saved for when you turn that off." else "Billy uses your own ${ownKeys.joinToString(" and ")} key while it's saved below; the hub covers the rest.", 13f, COLOR_MUTED).padTop(4))
                 }
+                addView(android.widget.CheckBox(this@MainActivity).apply {
+                    text = "Use Watch Hub for Billy even with my own keys"
+                    setTextColor(COLOR_TEXT)
+                    isChecked = hub.preferHub
+                    setOnCheckedChangeListener { _, on -> com.tombo.billyassistant.companion.hub.Hub.setPreferHub(this@MainActivity, on) }
+                })
                 addView(android.widget.CheckBox(this@MainActivity).apply {
                     text = "Use with the AdaptiveInfo watchface"
                     setTextColor(COLOR_TEXT)

@@ -91,7 +91,7 @@ class CompanionAgent(
             PhoneCompanionTool(
                 context,
                 navigationLinks = NavigationLinks(
-                    places = PlacesLookup({ settingsStore.load().googleMapsApiKey }, { Hub.gateway(context) }),
+                    places = PlacesLookup({ if (Hub.prefersHub(context)) "" else settingsStore.load().googleMapsApiKey }, { Hub.gateway(context) }),
                     adaptiveInfo = adaptiveInfoLink,
                     handling = { settingsStore.load().navigationHandling },
                 ),
@@ -128,7 +128,7 @@ class CompanionAgent(
         checkActive()
         val settings = settingsStore.load()
         if (prompt.isBlank()) return CompanionAgentResult.Failed("Prompt is blank.")
-        hosted = settings.geminiApiKey.isBlank() && Hub.gateway(context) != null
+        hosted = Hub.gateway(context) != null && (settings.geminiApiKey.isBlank() || Hub.prefersHub(context))
         if (settings.geminiApiKey.isBlank() && !hosted) {
             return CompanionAgentResult.Failed("Billy needs a free Gemini key (or Watch Hub): open Billy Companion on your phone and do step 1.")
         }
@@ -169,7 +169,7 @@ class CompanionAgent(
         val turnStartedAt = System.currentTimeMillis()
         val result = geminiClient.generateWithTools(
             prompt = userText,
-            apiKey = settings.geminiApiKey,
+            apiKey = if (hosted) "" else settings.geminiApiKey,
             toolDeclarations = if (hosted) withoutHidden(tools.declarations()) else tools.declarations(),
             toolExecutor = ::runTool,
             history = conversations.history(threadId),

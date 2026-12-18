@@ -45,6 +45,8 @@ object Hub {
         val balanceAt: Long,
         val useFace: Boolean,
         val useMaps: Boolean,
+        /** Billy uses Watch Hub even while it has keys of its own. */
+        val preferHub: Boolean,
     ) {
         val signedIn get() = session.isNotBlank() || links.isNotEmpty()
         fun token(app: App): String = links[app.key]?.token.orEmpty()
@@ -59,7 +61,7 @@ object Hub {
 
     fun state(context: Context): State = cached ?: load(context).also { cached = it }
 
-    /** Billy's own gateway, when signed in. Used only when Billy has no key of its own. */
+    /** Billy's own gateway, when signed in. Used when Billy has no key of its own, or [prefersHub]. */
     fun gateway(context: Context): Gateway? {
         val s = state(context)
         val token = s.token(App.BILLY)
@@ -78,6 +80,17 @@ object Hub {
         val s = state(context)
         val token = s.token(App.MAPS)
         return if (token.isBlank() || !s.useMaps) null else Gateway(s.url, token)
+    }
+
+    /** True when Billy should go through Watch Hub even with its own keys saved (and it's signed in). */
+    fun prefersHub(context: Context): Boolean = state(context).preferHub && gateway(context) != null
+
+    /** Turning it on clears Billy's chat history: answers made with private tools must never reach the hub. */
+    fun setPreferHub(context: Context, on: Boolean) {
+        val was = state(context).preferHub
+        prefs(context).edit().putBoolean("prefer_hub", on).apply()
+        cached = null
+        if (on && !was) com.tombo.billyassistant.companion.agent.ConversationStore(context).clear()
     }
 
     fun setUse(context: Context, app: App, on: Boolean) {
@@ -201,6 +214,7 @@ object Hub {
             balanceAt = p.getLong("balance_at", 0L),
             useFace = p.getBoolean("use_face", true),
             useMaps = p.getBoolean("use_maps", true),
+            preferHub = p.getBoolean("prefer_hub", false),
         )
     }
 
