@@ -158,37 +158,100 @@ object MirrorBridge {
     private val HOME_OR_WORK = Regex("""^(home|work)$""", RegexOption.IGNORE_CASE)
 
     private fun startPhoneTrip(context: Context, s: Session, seen: MapsDestinationWatcher.Seen?) {
-        val place = seen?.takeUnless { HOME_OR_WORK.matches(it.text) }?.let { findPlace(context, it.text) }
+        val place = seen?.takeUnless { HOME_OR_WORK.matches(it.text) }?.let { findPlace(context, it.text, needFit = false) }
         if (session !== s) return
-        MapsDestinationWatcher.log(
-            context,
-            "destination read: ${seen?.text ?: "(none)"} (${seen?.mode ?: "-"})\nwatch got: " +
-                (place?.let { "${it.name}, ${it.address}" } ?: "Google Maps' directions to follow"),
-        )
         if (place != null) {
-            // The watch routes there itself; the phone is already navigating, so it doesn't start it again
-            s.follow = false
-            PebbleMapsLink.go(context, PebbleMapsLink.pack(place), PebbleMapsLink.modeOf(seen.mode), PebbleMapsLink.GO_PHONE_NAV, waitForAnswer = false)
+            routeOnWatch(context, s, place, seen.mode, "Google Maps' screen: ${seen.text}")
             return
         }
-        // "Home" and "Work" go by name: Pebble Maps uses its favorite with that name when it has one,
-        // and follows Google Maps' directions otherwise
-        val name = seen?.text?.takeIf { HOME_OR_WORK.matches(it) } ?: "Google Maps"
+        // Start with Google Maps' turns right away; a route of its own follows if My Activity says where.
+        // "Home" and "Work" go by name: Pebble Maps uses its favorite with that name when it has one.
+        followOnWatch(context, s, seen?.text?.takeIf { HOME_OR_WORK.matches(it) } ?: "Google Maps", seen?.mode ?: guessMode())
+        if (seen == null) lookInActivity(context, s)
+        else MapsDestinationWatcher.log(context, "destination read: ${seen.text}\nwatch got: Google Maps' directions to follow")
+    }
+
+    private fun routeOnWatch(context: Context, s: Session, place: ResolvedPlace, mode: String, how: String) {
+        // The watch routes there itself; the phone is already navigating, so it doesn't start it again
+        s.follow = false
+        MapsDestinationWatcher.log(context, "destination from $how\nwatch got: ${place.name}, ${place.address} ($mode)")
+        PebbleMapsLink.go(context, PebbleMapsLink.pack(place), PebbleMapsLink.modeOf(mode), PebbleMapsLink.GO_PHONE_NAV, waitForAnswer = false)
+    }
+
+    private fun followOnWatch(context: Context, s: Session, name: String, mode: String) {
         PebbleMapsLink.go(
-            context, PebbleMapsLink.packQuery(name), PebbleMapsLink.modeOf(seen?.mode ?: "drive"),
+            context, PebbleMapsLink.packQuery(name), PebbleMapsLink.modeOf(mode),
             PebbleMapsLink.GO_FOLLOW or PebbleMapsLink.GO_PHONE_NAV, waitForAnswer = false,
         ) {
             // Pebble Maps is open now: give it the newest directions right away (ones sent while it
             // was still opening were lost)
-            if (session === s) latest?.let { g -> sendGuide(context, s, g) }
+            if (session === s && s.follow) latest?.let { g -> sendGuide(context, s, g) }
         }
+    }
+
+    /**
+     * Where the trip goes, from the user's Google My Activity (Maps) on this phone: a few looks, since
+     * Google can take a moment to list it. At most three place lookups per trip.
+     */
+    private fun lookInActivity(context: Context, s: Session) {
+        val since = System.currentTimeMillis() - 30L * 60L * 1000L
+        val tried = HashSet<String>()
+        val notes = ArrayList<String>()
+        for (wait in listOf(0L, 20_000L, 60_000L)) {
+            if (wait > 0) Thread.sleep(wait)
+            if (session !== s || !s.follow) return
+            val r = MapsActivity.recent(context)
+            val guesses = MapsActivity.guesses(r.items, since)
+            notes.add("My Activity: ${r.status}, ${r.items.size} Maps entries today, ${guesses.size} in the last 30 min (" +
+                guesses.groupingBy { it.verb }.eachCount().entries.joinToString { "${it.key}: ${it.value}" } + ")")
+            for (g in guesses) {
+                val key = g.place.lowercase()
+                if (!tried.add(key)) continue
+                if (session !== s || !s.follow) return
+                if (HOME_OR_WORK.matches(g.place)) {
+                    MapsDestinationWatcher.log(context, notes.joinToString("\n") + "\nwatch got: ${g.place} (its favorite, if it has one)")
+                    followOnWatch(context, s, g.place, guessMode())
+                    return
+                }
+                val place = findPlace(context, g.place, needFit = true)
+                if (place != null && session === s && s.follow) {
+                    routeOnWatch(context, s, place, guessMode(), notes.joinToString("\n") + "\n${g.verb}")
+                    return
+                }
+                if (tried.size >= 3) break
+            }
+            if (r.status != "ok" && r.status != "timeout" || tried.size >= 3) break
+        }
+        MapsDestinationWatcher.log(context, notes.joinToString("\n") + "\nwatch got: Google Maps' directions to follow")
+    }
+
+    /** Walking, cycling or driving, from the speed Google Maps' time and distance left imply. */
+    private fun guessMode(): String {
+        val r = latest?.remaining ?: return "drive"
+        val meters = tripMeters(r) ?: return "drive"
+        val minutes = tripMinutes(r) ?: return "drive"
+        if (minutes <= 0) return "drive"
+        val kmh = meters / 1000.0 / (minutes / 60.0)
+        return when {
+            kmh < 7 -> "walk"
+            kmh < 20 -> "bicycle"
+            else -> "drive"
+        }
+    }
+
+    /** "1 hr 5 min · 40 mi" -> 65, or null. */
+    internal fun tripMinutes(text: String): Double? {
+        val h = Regex("""(\d+)\s*(?:hr|hrs|hours?|h)\b""", RegexOption.IGNORE_CASE).find(text)?.groupValues?.get(1)?.toDoubleOrNull()
+        val m = Regex("""(\d+)\s*(?:min|mins|minutes)\b""", RegexOption.IGNORE_CASE).find(text)?.groupValues?.get(1)?.toDoubleOrNull()
+        if (h == null && m == null) return null
+        return (h ?: 0.0) * 60 + (m ?: 0.0)
     }
 
     /**
      * The place Google Maps is navigating to: of the matches for its name near you, the one whose
      * distance fits the trip length Google Maps shows (roads are longer than a straight line).
      */
-    private fun findPlace(context: Context, text: String): ResolvedPlace? {
+    private fun findPlace(context: Context, text: String, needFit: Boolean): ResolvedPlace? {
         val here = runCatching { com.tombo.billyassistant.companion.agent.tools.currentAndroidLocation(context) }.getOrNull()
         val lookup = PlacesLookup(
             { if (Hub.prefersHub(context)) "" else SettingsStore(context).load().googleMapsApiKey },
@@ -197,7 +260,7 @@ object MirrorBridge {
         val found = runCatching { lookup.candidates(text, here?.latitude, here?.longitude, 5) }.getOrDefault(emptyList())
         if (found.isEmpty()) return null
         val trip = latest?.remaining?.let { tripMeters(it) }
-        if (here == null || trip == null) return found.first()
+        if (here == null || trip == null) return if (needFit) null else found.first()
         return found.map { p ->
             val d = FloatArray(1)
             android.location.Location.distanceBetween(here.latitude, here.longitude, p.latitude, p.longitude, d)

@@ -465,13 +465,19 @@ class MainActivity : ComponentActivity() {
                 }
                 if (bits and pm.FROM_PHONE != 0) {
                     val seeing = com.tombo.billyassistant.companion.navigation.MapsDestinationWatcher.isEnabled(this@MainActivity)
+                    val gemini = com.tombo.billyassistant.companion.gemini.GeminiAccountBridge.isSignedIn(this@MainActivity)
                     addView(text(
-                        if (seeing) "Trips you start in Google Maps: Billy sees where they go, so Pebble Maps shows the same route, with its line."
-                        else "Trips you start in Google Maps: Pebble Maps shows Google Maps' turns but no route line, because Google Maps doesn't say where it's going. " +
-                            "Let Billy read the destination from Google Maps' directions screen (Accessibility, Billy: Google Maps destination for your watch). " +
-                            "Billy reads only Google Maps, and the destination goes only to Google and your watch.",
-                        13f, if (seeing) COLOR_MUTED else COLOR_WARN,
+                        when {
+                            seeing -> "Trips you start in Google Maps: Billy reads where they go from Google Maps' directions screen, so Pebble Maps shows the same route, with its line, right away."
+                            gemini -> "Trips you start in Google Maps: the watch shows Google Maps' turns at once, then Billy finds where the trip goes in your Google My Activity (Maps) on this phone and the watch switches to the same route, with its line, usually within a minute. Needs Web & App Activity on in your Google account."
+                            else -> "Trips you start in Google Maps: the watch shows Google Maps' turns, without a route line. Sign in to your Gemini account above and Billy can find where they go in your Google My Activity (Maps), on this phone."
+                        },
+                        13f, COLOR_MUTED,
                     ).padTop(4))
+                    if (!seeing) addView(text(
+                        "Optional, for the line right away and when Web & App Activity is off: Accessibility, Billy: Google Maps destination for your watch. It reads only Google Maps.",
+                        12f, COLOR_MUTED,
+                    ).padTop(2))
                     if (!seeing) addView(row(button("Open Accessibility settings", primary = false) {
                         runCatching { startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
                     }))

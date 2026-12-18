@@ -38,3 +38,37 @@ class MapsDestinationTest {
         assertNull(MirrorBridge.tripMeters("10:12 AM ETA"))
     }
 }
+
+class MapsActivityTest {
+    private val now = java.time.ZonedDateTime.of(2026, 12, 18, 17, 50, 0, 0, java.time.ZoneId.of("America/Los_Angeles"))
+
+    @org.junit.Test
+    fun todaysEntriesNewestFirst() {
+        val page = """
+            Maps
+            Today
+            Maps
+            Directions to Blue Bottle Coffee from Home
+            5:41 PM • Details
+            Maps
+            Searched for coffee near me
+            5:39 PM • Details
+            Yesterday
+            Maps
+            Directions to Old Place
+            9:00 AM • Details
+        """.trimIndent()
+        val items = MapsActivity.parse(page, now)
+        org.junit.Assert.assertEquals(2, items.size)
+        org.junit.Assert.assertEquals("Blue Bottle Coffee", items[0].place)
+        org.junit.Assert.assertEquals("directions to", items[0].verb)
+        val g = MapsActivity.guesses(items, now.minusMinutes(30).toInstant().toEpochMilli())
+        org.junit.Assert.assertEquals("Blue Bottle Coffee", g[0].place)
+    }
+
+    @org.junit.Test
+    fun tripMinutes() {
+        org.junit.Assert.assertEquals(65.0, MirrorBridge.tripMinutes("1 hr 5 min · 40 mi")!!, 0.01)
+        org.junit.Assert.assertEquals(12.0, MirrorBridge.tripMinutes("12 min · 3.4 mi")!!, 0.01)
+    }
+}
