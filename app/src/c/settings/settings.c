@@ -100,8 +100,9 @@ const char* settings_get_gemini_thinking() {
   return "low";
 }
 
-// Sends the current model and thinking level to the phone. The outbox may be
-// busy with a conversation, so retry a few times.
+// Sends the watch's settings to the phone: Billy's phone code keeps its settings page in step,
+// and Billy Companion shows the same values in its Billy tab. The outbox may be busy with a
+// conversation, so retry a few times.
 static void prv_sync_to_phone(void *context) {
   s_sync_timer = NULL;
   DictionaryIterator *iter;
@@ -116,6 +117,14 @@ static void prv_sync_to_phone(void *context) {
     dict_write_cstring(iter, MESSAGE_KEY_GEMINI_MODEL, model);
   }
   dict_write_cstring(iter, MESSAGE_KEY_GEMINI_THINKING, settings_get_gemini_thinking());
+  char number[4];
+  snprintf(number, sizeof(number), "%d", (int)settings_get_quick_launch_behaviour());
+  dict_write_cstring(iter, MESSAGE_KEY_QUICK_LAUNCH_BEHAVIOUR, number);
+  snprintf(number, sizeof(number), "%d", (int)settings_get_alarm_vibe_pattern());
+  dict_write_cstring(iter, MESSAGE_KEY_ALARM_VIBE_PATTERN, number);
+  snprintf(number, sizeof(number), "%d", (int)settings_get_timer_vibe_pattern());
+  dict_write_cstring(iter, MESSAGE_KEY_TIMER_VIBE_PATTERN, number);
+  dict_write_int8(iter, MESSAGE_KEY_CONFIRM_TRANSCRIPTS, settings_get_should_confirm_transcripts() ? 1 : 0);
   app_message_outbox_send();
 }
 
@@ -144,24 +153,39 @@ void settings_set_gemini_thinking(const char* level) {
 }
 
 static void prv_app_message_handler(DictionaryIterator *iter, void *context) {
+  // Settings can come from Billy's phone code (its settings page) or from Billy Companion (its
+  // Billy tab). Either way, report the result back so both stay in step.
+  bool changed = false;
   for (Tuple *tuple = dict_read_first(iter); tuple; tuple = dict_read_next(iter)) {
     if (tuple->key == MESSAGE_KEY_QUICK_LAUNCH_BEHAVIOUR) {
       int value = atoi(tuple->value->cstring);
+      changed |= value != persist_read_int(PERSIST_KEY_QUICK_LAUNCH_BEHAVIOUR);
       persist_write_int(PERSIST_KEY_QUICK_LAUNCH_BEHAVIOUR, value);
     } else if (tuple->key == MESSAGE_KEY_ALARM_VIBE_PATTERN) {
-      persist_write_int(PERSIST_KEY_ALARM_VIBE_PATTERN, atoi(tuple->value->cstring));
+      int value = atoi(tuple->value->cstring);
+      changed |= value != persist_read_int(PERSIST_KEY_ALARM_VIBE_PATTERN);
+      persist_write_int(PERSIST_KEY_ALARM_VIBE_PATTERN, value);
     } else if (tuple->key == MESSAGE_KEY_TIMER_VIBE_PATTERN) {
-      persist_write_int(PERSIST_KEY_TIMER_VIBE_PATTERN, atoi(tuple->value->cstring));
+      int value = atoi(tuple->value->cstring);
+      changed |= value != persist_read_int(PERSIST_KEY_TIMER_VIBE_PATTERN);
+      persist_write_int(PERSIST_KEY_TIMER_VIBE_PATTERN, value);
     } else if (tuple->key == MESSAGE_KEY_CONFIRM_TRANSCRIPTS) {
-      persist_write_bool(PERSIST_KEY_CONFIRM_TRANSCRIPTS, tuple->value->int8);
+      bool value = tuple->value->int8 != 0;
+      changed |= value != persist_read_bool(PERSIST_KEY_CONFIRM_TRANSCRIPTS);
+      persist_write_bool(PERSIST_KEY_CONFIRM_TRANSCRIPTS, value);
     } else if (tuple->key == MESSAGE_KEY_ASSISTANT_RUNTIME) {
       persist_write_string(PERSIST_KEY_ASSISTANT_RUNTIME, tuple->value->cstring);
     } else if (tuple->key == MESSAGE_KEY_GEMINI_MODEL && tuple->type == TUPLE_CSTRING &&
                strlen(tuple->value->cstring) < sizeof(s_gemini_model)) {
+      changed |= strcmp(tuple->value->cstring, settings_get_gemini_model()) != 0;
       persist_write_string(PERSIST_KEY_GEMINI_MODEL, tuple->value->cstring);
     } else if (tuple->key == MESSAGE_KEY_GEMINI_THINKING && tuple->type == TUPLE_CSTRING &&
                strlen(tuple->value->cstring) < sizeof(s_gemini_thinking)) {
+      changed |= strcmp(tuple->value->cstring, settings_get_gemini_thinking()) != 0;
       persist_write_string(PERSIST_KEY_GEMINI_THINKING, tuple->value->cstring);
     }
+  }
+  if (changed) {
+    prv_schedule_sync();
   }
 }

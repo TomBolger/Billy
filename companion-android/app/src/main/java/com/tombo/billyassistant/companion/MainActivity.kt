@@ -45,6 +45,9 @@ import com.tombo.billyassistant.companion.profile.BillyProfilePackParseResult
 import com.tombo.billyassistant.companion.profile.BillyProfilePackParser
 import com.tombo.billyassistant.companion.profile.BillyUserProfileStore
 import com.tombo.billyassistant.companion.settings.SettingsStore
+import com.tombo.billyassistant.companion.sync.BillyWatchSettings
+import com.tombo.billyassistant.companion.sync.WatchSettings
+import org.json.JSONObject
 import io.rebble.pebblekit2.client.DefaultPebbleSender
 import io.rebble.pebblekit2.common.model.PebbleDictionaryItem
 import kotlinx.coroutines.delay
@@ -52,8 +55,10 @@ import kotlinx.coroutines.launch
 import java.security.MessageDigest
 
 /**
- * Billy Companion setup: one screen. Only the Gemini key is required. Everything Billy can do on
- * the phone is listed with a single button to turn it on.
+ * Billy Companion: home base for the watch apps. Tabs along the bottom: Setup (Watch Hub or your own
+ * keys, phone access, Google, your Gemini account, for every app at once), then Billy, Pebble Maps and
+ * the AdaptiveInfo watchface, each with its own settings, kept in step with its settings page on the
+ * watch side (sync/WatchSettings, sync/BillyWatchSettings). Every app also works without Billy.
  */
 class MainActivity : ComponentActivity() {
     private lateinit var settingsStore: SettingsStore
@@ -61,12 +66,14 @@ class MainActivity : ComponentActivity() {
     private lateinit var profileStore: BillyUserProfileStore
     private lateinit var googleAuth: GoogleApiAuthorization
     private lateinit var content: LinearLayout
+    private lateinit var scroll: ScrollView
+    private lateinit var tabBar: LinearLayout
+    private var tab = Tab.SETUP
     private var keyStatus = ""
     private var googleStatus = ""
     private var memoryStatus = ""
     private var testStatus = ""
     private var myGeminiStatus = ""
-    private var showAdvanced = false
 
     private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         // Background location can only be asked for after foreground location.
@@ -91,15 +98,29 @@ class MainActivity : ComponentActivity() {
         googleAuth = GoogleApiAuthorization(this)
         settingsStore.save(settingsStore.load().copy(pebbleBridgeEnabled = true))
         window.statusBarColor = COLOR_BG
+        tab = runCatching { Tab.valueOf(getSharedPreferences(UI_PREFS, MODE_PRIVATE).getString("tab", null) ?: "") }.getOrDefault(Tab.SETUP)
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(28), dp(20), dp(32))
         }
-        setContentView(ScrollView(this).apply {
+        scroll = ScrollView(this).apply {
+            setBackgroundColor(COLOR_BG)
+            addView(content)
+        }
+        tabBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(COLOR_CARD)
+        }
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             setBackgroundColor(COLOR_BG)
             fitsSystemWindows = true
-            addView(content)
+            addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            addView(View(this@MainActivity).apply { setBackgroundColor(COLOR_STROKE) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+            addView(tabBar, matchWrap())
         })
+        // A watch app's settings arrived: show them if its tab is open.
+        WatchSettings.onChanged = { runOnUiThread { if (!isDestroyed && (tab == Tab.MAPS || tab == Tab.FACE)) render() } }
         render()
     }
 
@@ -111,8 +132,47 @@ class MainActivity : ComponentActivity() {
 
     // ---- layout -------------------------------------------------------------
 
+    /** The bottom tabs: Setup for every app, then each watch app's own settings. */
+    private enum class Tab(val label: String) { SETUP("Setup"), BILLY("Billy"), MAPS("Maps"), FACE("AdaptiveInfo") }
+
+    private fun buildTabBar() {
+        tabBar.removeAllViews()
+        Tab.values().forEach { t ->
+            val selected = t == tab
+            tabBar.addView(TextView(this).apply {
+                text = t.label
+                textSize = 14f
+                gravity = Gravity.CENTER
+                setTypeface(typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
+                setTextColor(if (selected) COLOR_ACCENT else COLOR_MUTED)
+                setPadding(dp(4), dp(14), dp(4), dp(14))
+                background = GradientDrawable().apply { setColor(if (selected) COLOR_FIELD else COLOR_CARD) }
+                setOnClickListener {
+                    if (tab != t) {
+                        tab = t
+                        getSharedPreferences(UI_PREFS, MODE_PRIVATE).edit().putString("tab", t.name).apply()
+                        scroll.scrollTo(0, 0)
+                        render()
+                    }
+                }
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+    }
+
     private fun render() {
         content.removeAllViews()
+        buildTabBar()
+        when (tab) {
+            Tab.SETUP -> renderSetup()
+            Tab.BILLY -> renderBilly()
+            Tab.MAPS -> renderMaps()
+            Tab.FACE -> renderFace()
+        }
+    }
+
+    // ---- Setup: everything every app needs, once ------------------------------------------------
+
+    private fun renderSetup() {
         val missing = missingSteps()
         content.addView(text("Billy Companion", 28f, COLOR_TEXT, bold = true))
         content.addView(text(versionLabel(), 13f, COLOR_MUTED))
@@ -136,58 +196,50 @@ class MainActivity : ComponentActivity() {
                 bold = true,
             ).padTop(12),
         )
+        content.addView(text(
+            "Billy Companion is home base for your watch apps: Billy, Pebble Maps and the AdaptiveInfo watchface. " +
+                "Set things up once here; each app's own settings are in the tabs below. Every app also works on its own, " +
+                "with its own settings page in the Pebble app.",
+            14f, COLOR_MUTED,
+        ).padTop(6))
+        if (missing.isNotEmpty()) content.addView(row(button("Get the Billy watch app", primary = false) { open(RELEASES_URL) }))
 
-        if (missing.isNotEmpty()) {
-            content.addView(text(
-                "Billy Companion runs Billy's brain on this phone so it can use your phone and Google account. " +
-                    "You also need the Billy watch app on your Pebble.",
-                14f, COLOR_MUTED,
-            ).padTop(6))
-            content.addView(row(button("Get the watch app", primary = false) { open(RELEASES_URL) }))
-        }
-
-        card("Watch Hub (no keys needed)") {
+        card("Watch Hub") {
             val hub = com.tombo.billyassistant.companion.hub.Hub.state(this@MainActivity)
             if (!hub.signedIn) {
+                addView(text("The easy way to power your watch", 15f, COLOR_ACCENT, bold = true))
                 addView(text(
-                    "Optional. Instead of making your own Gemini and Google Maps keys, sign in to Watch Hub and prepay credits at cost. " +
-                        "Billy, the AdaptiveInfo watchface and Pebble Maps then use the hub's keys. Your email, calendar and other " +
-                        "personal data never go to the hub: answers from your own Gemini account go straight from this phone to your watch.",
+                    "Sign in once and Billy, Pebble Maps and the AdaptiveInfo watchface just work: no API keys, no Google Cloud projects, " +
+                        "nothing to copy and paste. You prepay credits and pay only for what you use, at Google's published prices, and " +
+                        "credits never expire.\n\nYour email, calendar and other personal data never go to Watch Hub: answers from your " +
+                        "own Gemini account go straight from this phone to your watch.",
                     14f, COLOR_MUTED,
-                ))
+                ).padTop(4))
                 addView(row(button("Sign in with Google") { hubSignIn() }))
+                addView(text("Prefer your own keys? Everything works without Watch Hub too: see Your own keys below.", 13f, COLOR_MUTED).padTop(4))
             } else {
                 addView(text("Signed in as ${hub.email.ifBlank { "your Google account" }}.", 15f, COLOR_TEXT))
                 addView(text(
                     if (hub.balance.isBlank()) "Balance: tap Refresh." else "Balance: ${hub.balance}",
                     15f, COLOR_GOOD, bold = true,
                 ).padTop(4))
+                addView(text("Use Watch Hub with:", 14f, COLOR_MUTED).padTop(8))
                 val ownKeys = settingsStore.load().let { s -> listOfNotNull("Gemini".takeIf { s.geminiApiKey.isNotBlank() }, "Google Maps".takeIf { s.googleMapsApiKey.isNotBlank() }) }
-                if (ownKeys.isNotEmpty()) {
-                    addView(text(if (hub.preferHub) "Billy uses Watch Hub; your ${ownKeys.joinToString(" and ")} key stays saved for when you turn that off." else "Billy uses your own ${ownKeys.joinToString(" and ")} key while it's saved below; the hub covers the rest.", 13f, COLOR_MUTED).padTop(4))
-                }
-                addView(android.widget.CheckBox(this@MainActivity).apply {
-                    text = "Use Watch Hub for Billy even with my own keys"
-                    setTextColor(COLOR_TEXT)
-                    isChecked = hub.preferHub
-                    setOnCheckedChangeListener { _, on -> com.tombo.billyassistant.companion.hub.Hub.setPreferHub(this@MainActivity, on) }
+                addView(checkBox(
+                    "Billy" + if (ownKeys.isNotEmpty()) " (even with my own ${ownKeys.joinToString(" and ")} key)" else "",
+                    hub.preferHub || ownKeys.isEmpty(),
+                    enabled = ownKeys.isNotEmpty(),
+                ) { on -> com.tombo.billyassistant.companion.hub.Hub.setPreferHub(this@MainActivity, on) })
+                addView(checkBox("Pebble Maps", hub.useMaps) { on ->
+                    com.tombo.billyassistant.companion.hub.Hub.setUse(this@MainActivity, com.tombo.billyassistant.companion.hub.Hub.App.MAPS, on)
+                    com.tombo.billyassistant.companion.pebble.PebbleMapsLink.sendHub(this@MainActivity, force = true)
+                    hubSourceForApp(WatchSettings.App.MAPS, on)
                 })
-                addView(android.widget.CheckBox(this@MainActivity).apply {
-                    text = "Use with the AdaptiveInfo watchface"
-                    setTextColor(COLOR_TEXT)
-                    isChecked = hub.useFace
-                    setOnCheckedChangeListener { _, on -> com.tombo.billyassistant.companion.hub.Hub.setUse(this@MainActivity, com.tombo.billyassistant.companion.hub.Hub.App.FACE, on) }
+                addView(checkBox("The AdaptiveInfo watchface", hub.useFace) { on ->
+                    com.tombo.billyassistant.companion.hub.Hub.setUse(this@MainActivity, com.tombo.billyassistant.companion.hub.Hub.App.FACE, on)
+                    hubSourceForApp(WatchSettings.App.FACE, on)
                 })
-                addView(android.widget.CheckBox(this@MainActivity).apply {
-                    text = "Use with Pebble Maps"
-                    setTextColor(COLOR_TEXT)
-                    isChecked = hub.useMaps
-                    setOnCheckedChangeListener { _, on ->
-                        com.tombo.billyassistant.companion.hub.Hub.setUse(this@MainActivity, com.tombo.billyassistant.companion.hub.Hub.App.MAPS, on)
-                        com.tombo.billyassistant.companion.pebble.PebbleMapsLink.sendHub(this@MainActivity, force = true)
-                    }
-                })
-                addView(text("The watch apps pick up the link the next time they open.", 13f, COLOR_MUTED))
+                addView(text("Pebble Maps and the watchface pick up the change the next time they open.", 13f, COLOR_MUTED))
                 addView(row(
                     button("Manage account") { hubAccount() },
                     button("Refresh", primary = false) { hubRefresh() },
@@ -197,12 +249,18 @@ class MainActivity : ComponentActivity() {
             addView(status(hubStatus))
         }
 
-        card("1  Gemini API key") {
+        card("Your own keys") {
             val settings = settingsStore.load()
-            if (settings.geminiApiKey.isBlank()) {
+            val hubOn = com.tombo.billyassistant.companion.hub.Hub.gateway(this@MainActivity) != null
+            addView(text(
+                if (hubOn) "Optional with Watch Hub. A key saved here is used for Billy instead of the hub, unless you chose the hub above."
+                else "Billy thinks with Google's Gemini, using your own free key. Pebble Maps and the watchface take their own keys in their settings pages in the Pebble app; keys never leave the app that uses them.",
+                14f, COLOR_MUTED,
+            ))
+            addView(text("Gemini API key (for Billy)", 15f, COLOR_TEXT, bold = true).padTop(10))
+            if (settings.geminiApiKey.isBlank() && !hubOn) {
                 addView(text(
-                    "Billy thinks with Google's Gemini, using your own free key:\n" +
-                        "1. Tap Get a free key and sign in with Google.\n" +
+                    "1. Tap Get a free key and sign in with Google.\n" +
                         "2. Tap Create API key (accept the terms if asked).\n" +
                         "3. Tap the copy icon next to the key.\n" +
                         "4. Come back and tap Paste & test.\n" +
@@ -237,16 +295,27 @@ class MainActivity : ComponentActivity() {
                 ))
             }
             addView(status(keyStatus.ifBlank { if (settings.geminiApiKey.isBlank()) "" else "Saved." }))
-            val watchModel = settings.lastWatchModel.ifBlank { GeminiClient.DEFAULT_MODEL }
-            val active = SettingsStore.RETIRED_MODELS[watchModel] ?: watchModel
-            val label = SettingsStore.MODELS.firstOrNull { it.first == active }?.second ?: active
-            addView(text(
-                "Model: $label\nChange it on the watch (Billy, Settings, Model) or in Billy's settings in the Pebble app.",
-                14f, COLOR_MUTED,
-            ).padTop(10))
+
+            addView(text("Google Maps key (optional)", 15f, COLOR_TEXT, bold = true).padTop(12))
+            addView(text("Adds route lines to Billy's maps and finds the exact place you mean. Places, hours and travel questions work without it.", 13f, COLOR_MUTED))
+            val mapsInput = EditText(this@MainActivity).apply {
+                setText(settings.googleMapsApiKey)
+                hint = "Maps API key"
+                isSingleLine = true
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                setTextColor(COLOR_TEXT)
+                setHintTextColor(COLOR_MUTED)
+                background = rounded(COLOR_FIELD, COLOR_STROKE)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+            }
+            addView(mapsInput, matchWrap().apply { topMargin = dp(6) })
+            addView(row(button("Save", primary = false) {
+                settingsStore.save(settingsStore.load().copy(googleMapsApiKey = mapsInput.text.toString().trim()))
+                toastStatus("Maps key saved.")
+            }))
         }
 
-        card("2  Phone access") {
+        card("Phone access") {
             addView(text("Turn on what you want Billy to do on this phone.", 14f, COLOR_MUTED))
             if (runtimePermissionsMissing().isNotEmpty()) {
                 addView(row(button("Allow all") { permissionLauncher.launch(runtimePermissionsMissing().toTypedArray()) }))
@@ -268,7 +337,7 @@ class MainActivity : ComponentActivity() {
             accessRow("Phone calls", "Call contacts (you confirm on the watch).", granted(Manifest.permission.CALL_PHONE)) {
                 permissionLauncher.launch(arrayOf(Manifest.permission.CALL_PHONE))
             }
-            accessRow("Notifications & music", "Read and reply to messages, control what's playing.", BillyNotificationListener.isEnabled(this@MainActivity)) {
+            accessRow("Notifications & music", "Read and reply to messages, control what's playing, and follow Google Maps' directions for Pebble Maps.", BillyNotificationListener.isEnabled(this@MainActivity)) {
                 explainThen("Find Billy in the list and turn it on.") {
                     startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                 }
@@ -294,14 +363,14 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        card("3  Google account (optional)") {
+        card("Google account (optional)") {
             val own = OwnGoogleProject.isConnected(this@MainActivity)
             val granted = authStore.grantedScopes()
             val connected = own || granted.containsAll(GoogleApiScopes.allUseful)
             if (!connected) {
                 addView(text(
                     "Lets Billy use your Calendar, Tasks, Gmail, Drive & Docs, and Contacts. " +
-                        "You make a free Google project of your own; the app walks you through it with a button for each step. About 10 minutes, once.",
+                        "You make a free Google project of your own, once; the app walks you through it with a button for each step.",
                     14f, COLOR_MUTED,
                 ))
             } else if (own) {
@@ -316,21 +385,10 @@ class MainActivity : ComponentActivity() {
             addView(status(googleStatus))
         }
 
-        card("4  Memory") {
-            addView(text(memoryStatus.ifBlank { profileStore.load().statusSummary() }, 14f, COLOR_MUTED))
-            addView(row(
-                button("Add memory") { addMemory() },
-                button("Import Profile Pack", primary = false) { profilePackLauncher.launch(arrayOf("text/markdown", "text/plain", "*/*")) },
-            ))
-            addView(row(
-                button("What's a Profile Pack?", primary = false) { profilePackHelp() },
-                button("Clear", primary = false) { confirmClear() },
-            ))
-        }
-
-        card("5  Your Gemini account (optional)") {
+        card("Your Gemini account (optional)") {
             addView(text(
                 "Lets Billy ask your own Gemini for things only it can reach: your Google Photos library, Gemini's saved info and past chats, Gems, Keep, and YouTube. It can't control Google Home devices: Google doesn't allow that from the Gemini website. " +
+                    "The AdaptiveInfo watchface can use it too (see its tab), and Pebble Maps uses it to find where trips you start in Google Maps go.\n\n" +
                     "Experimental: it uses the Gemini website the way a browser does, which Google doesn't officially support. If it ever stops working, Billy tells you so and asks you to sign in again here; it won't quietly answer from somewhere else. Your sign-in stays on this phone.",
                 14f,
                 COLOR_MUTED,
@@ -371,22 +429,6 @@ class MainActivity : ComponentActivity() {
                     addView(row(button("Use Chrome's sign-in (root)", primary = false) { importChromeSignIn() }))
                 }
             }
-            if (signedIn) {
-                val shared = com.tombo.billyassistant.companion.pebble.FaceLink.isAllowed(this@MainActivity)
-                addView(text(
-                    "AdaptiveInfo watchface: " + if (shared) {
-                        "✓ can ask your Gemini for its cards (your email, calendar and plans). The answers go straight to your watch through Bluetooth, never to any other server, and those chats are deleted from your Gemini history."
-                    } else {
-                        "can't use your Gemini. Turn this on to let the watchface ask it about your email, calendar and plans for its cards, privately: answers go straight to your watch through Bluetooth."
-                    },
-                    14f,
-                    COLOR_MUTED,
-                ).padTop(8))
-                addView(row(button(if (shared) "Stop sharing with the watchface" else "Share with the watchface", primary = !shared) {
-                    com.tombo.billyassistant.companion.pebble.FaceLink.setAllowed(this@MainActivity, !shared)
-                    render()
-                }))
-            }
             GeminiAccountBridge.lastModel.takeIf { it.isNotBlank() && signedIn }?.let {
                 addView(text("Last answer used: $it", 13f, COLOR_MUTED).padTop(6))
             }
@@ -400,146 +442,371 @@ class MainActivity : ComponentActivity() {
             addView(status(myGeminiStatus))
         }
 
-        content.addView(button(if (showAdvanced) "Hide advanced" else "Advanced", primary = false) {
-            showAdvanced = !showAdvanced
-            render()
-        }.let { it.layoutParams = matchWrap().apply { topMargin = dp(16) }; it })
+        card("Get the watch apps") {
+            addView(text("Install them from the Pebble app's store, or from their pages:", 14f, COLOR_MUTED))
+            addView(row(
+                button("Billy", primary = false) { open(RELEASES_URL) },
+                button("Pebble Maps", primary = false) { open(PEBBLE_MAPS_URL) },
+                button("AdaptiveInfo", primary = false) { open(ADAPTIVEINFO_URL) },
+            ))
+        }
+    }
 
-        if (showAdvanced) {
-            card("Google Maps key (optional)") {
-                addView(text("Adds route lines to watch maps, and finds the exact place for the AdaptiveInfo watchface and Pebble Maps. Places, hours, and travel questions already work without it.", 14f, COLOR_MUTED))
-                val mapsInput = EditText(this@MainActivity).apply {
-                    setText(settingsStore.load().googleMapsApiKey)
-                    hint = "Maps API key"
+    /** With the hub picked for a watch app in Setup, also set the app's own "where Google services come from". */
+    private fun hubSourceForApp(app: WatchSettings.App, on: Boolean) {
+        val st = WatchSettings.state(this, app)
+        val item = schemaItem(st.schema, "apiSource") ?: return
+        val options = item.optJSONArray("options") ?: return
+        val values = (0 until options.length()).mapNotNull { options.optJSONArray(it)?.opt(0)?.toString() }
+        val want = if (on) "hub" else "own"
+        if (want in values && st.values.optString("apiSource") != want) WatchSettings.change(this, app, "apiSource", want)
+    }
+
+    // ---- Billy -------------------------------------------------------------------------------------
+
+    private fun renderBilly() {
+        content.addView(text("Billy", 28f, COLOR_TEXT, bold = true))
+        content.addView(text("Your assistant on the watch. These are the same settings as Billy's page in the Pebble app.", 14f, COLOR_MUTED).padTop(4))
+
+        val schema = BillyWatchSettings.schema()
+        val values = BillyWatchSettings.values(this)
+        renderSchema(schema, values) { key, value -> BillyWatchSettings.change(this, key, value); render() }
+        val pending = BillyWatchSettings.pending(this).length()
+        if (pending > 0) content.addView(text("Waiting for Billy to open on your watch to save ${if (pending == 1) "this change" else "$pending changes"}.", 13f, COLOR_WARN).padTop(8))
+
+        card("Directions") {
+            addView(text("When you ask Billy for directions, show them on:", 14f, COLOR_MUTED))
+            val current = settingsStore.load().navigationHandling
+            val group = android.widget.RadioGroup(this@MainActivity)
+            com.tombo.billyassistant.companion.settings.NavigationHandling.values().forEachIndexed { index, option ->
+                group.addView(android.widget.RadioButton(this@MainActivity).apply {
+                    id = 7100 + index
+                    text = option.label
+                    textSize = 15f
+                    setTextColor(COLOR_TEXT)
+                    isChecked = option == current
+                })
+            }
+            group.setOnCheckedChangeListener { _, checkedId ->
+                val picked = com.tombo.billyassistant.companion.settings.NavigationHandling.values().getOrNull(checkedId - 7100) ?: return@setOnCheckedChangeListener
+                settingsStore.save(settingsStore.load().copy(navigationHandling = picked))
+                toastStatus("Directions: ${picked.label}.")
+            }
+            addView(group, matchWrap())
+            addView(text(
+                "Watch only opens Pebble Maps on your watch. Both starts Google Maps and Pebble Maps together and keeps them in step " +
+                    "(Mirror mode). Ask each time shows a choice on the watch.",
+                13f, COLOR_MUTED,
+            ))
+        }
+
+        card("Memory") {
+            addView(text(memoryStatus.ifBlank { profileStore.load().statusSummary() }, 14f, COLOR_MUTED))
+            addView(row(
+                button("Add memory") { addMemory() },
+                button("Import Profile Pack", primary = false) { profilePackLauncher.launch(arrayOf("text/markdown", "text/plain", "*/*")) },
+            ))
+            addView(row(
+                button("What's a Profile Pack?", primary = false) { profilePackHelp() },
+                button("Clear", primary = false) { confirmClear() },
+            ))
+        }
+
+        card("Billy and your watchface") {
+            addView(text("Paste the connector link from the AdaptiveInfo watchface's settings (Connector, Make a connector link). Then ask Billy what's on your watchface, have it put something there, or change it (\"show the weather bigger\"). Treat the link like a password.", 14f, COLOR_MUTED))
+            val linkInput = EditText(this@MainActivity).apply {
+                setText(settingsStore.load().adaptiveInfoUrl)
+                hint = "AdaptiveInfo connector link"
+                minLines = 2
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                    android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                setTextColor(COLOR_TEXT)
+                setHintTextColor(COLOR_MUTED)
+                background = rounded(COLOR_FIELD, COLOR_STROKE)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+            }
+            addView(linkInput, matchWrap())
+            addView(row(button("Save", primary = false) {
+                val link = linkInput.text.toString().filterNot { it.isWhitespace() }
+                val saved = settingsStore.load().copy(adaptiveInfoUrl = link)
+                settingsStore.save(saved)
+                val ok = link.isEmpty() || com.tombo.billyassistant.companion.adaptiveinfo.AdaptiveInfoLink { link }.configured()
+                toastStatus(if (ok) "Saved." else "Saved, but that doesn't look like an AdaptiveInfo connector link. Copy it again from the watchface settings.")
+            }))
+        }
+
+        card("Test from the phone") {
+            addView(text("Type a prompt and Billy opens on the watch with it.", 14f, COLOR_MUTED))
+            val promptInput = EditText(this@MainActivity).apply {
+                hint = "What's the weather tomorrow?"
+                setTextColor(COLOR_TEXT)
+                setHintTextColor(COLOR_MUTED)
+                background = rounded(COLOR_FIELD, COLOR_STROKE)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+            }
+            addView(promptInput, matchWrap())
+            addView(row(button("Send to watch") { sendToWatch(promptInput.text.toString()) }))
+            addView(status(testStatus))
+        }
+
+        card("Troubleshooting") {
+            addView(text("Package: $packageName\nSigning SHA-1: ${signingSha1()}", 13f, COLOR_MUTED).also { it.setTextIsSelectable(true) })
+            addView(row(button("Save Billy's last answer (for fixing)", primary = false) {
+                val name = DebugFiles.exportToDownloads(this@MainActivity, "billy-last-answer", listOf(
+                    "Billy's last answer" to DebugFiles.lastTurn(this@MainActivity),
+                    "Gemini account: last reply" to GeminiAccountBridge.lastReplyFile(this@MainActivity),
+                    "Gemini account: picture attempts" to GeminiAccountBridge.imageLogFile(this@MainActivity),
+                    "Billy turn reports (last 30; timings and device state, no prompts or answers)" to DiagnosticsLog.file(this@MainActivity),
+                    "Pebble plugins Billy can see" to com.tombo.billyassistant.companion.agent.tools.PluginCatalog.debugFile(this@MainActivity),
+                    "Google Maps navigation, as Billy last read it (Mirror mode)" to com.tombo.billyassistant.companion.navigation.GoogleMapsNav.lastSeenFile(this@MainActivity),
+                    "Google Maps destination, as Billy last read it (Mirror mode)" to com.tombo.billyassistant.companion.navigation.MapsDestinationWatcher.debugFile(this@MainActivity),
+                ))
+                toastStatus(if (name != null) "Saved to Downloads as $name" else "Nothing to save yet.")
+            }))
+            addView(row(button("Forget Google sign-in", primary = false) {
+                if (OwnGoogleProject.isConnected(this@MainActivity)) OwnGoogleProject.disconnect(this@MainActivity) else authStore.clear()
+                googleStatus = "Forgotten."
+                render()
+            }))
+        }
+    }
+
+    // ---- Pebble Maps ---------------------------------------------------------------------------------
+
+    private fun renderMaps() {
+        content.addView(text("Pebble Maps", 28f, COLOR_TEXT, bold = true))
+        val st = WatchSettings.state(this, WatchSettings.App.MAPS)
+        val pm = com.tombo.billyassistant.companion.navigation.MirrorBridge
+        val hub = com.tombo.billyassistant.companion.hub.Hub.state(this)
+        card("On your watch") {
+            val seen = pm.pebbleMapsSeen(this@MainActivity) || st.heardAt > 0
+            addView(text(
+                if (!seen) "Billy hasn't heard from Pebble Maps yet. Install it from the Pebble app's store (version 1.27 or newer) and open it once on your watch."
+                else "Google services: " + if (hub.signedIn && hub.useMaps) "Watch Hub (set in Setup)." else "your own Google Maps key, entered in Pebble Maps' settings in the Pebble app.",
+                14f, COLOR_MUTED,
+            ))
+            if (!seen) addView(row(button("Get Pebble Maps", primary = false) { open(PEBBLE_MAPS_URL) }))
+        }
+        renderSynced(WatchSettings.App.MAPS, st, "Pebble Maps")
+
+        card("Trips you start on the phone") {
+            val bits = pm.pebbleMapsMirror(this@MainActivity)
+            val from = listOfNotNull(
+                "from the phone".takeIf { bits and pm.FROM_PHONE != 0 },
+                "from the watch".takeIf { bits and pm.FROM_WATCH != 0 },
+                "from Billy".takeIf { bits and pm.FROM_BILLY != 0 },
+            )
+            addView(text(
+                if (!pm.pebbleMapsSeen(this@MainActivity)) "Pebble Maps mirrors Google Maps once it has talked to Billy."
+                else "Pebble Maps mirrors trips " + if (from.isEmpty()) "never (change it above, under Mirror with Google Maps)." else from.joinToString(", ") + ".",
+                14f, COLOR_MUTED,
+            ))
+            if (bits and pm.FROM_PHONE != 0) {
+                if (!BillyNotificationListener.isEnabled(this@MainActivity)) {
+                    addView(text("To mirror trips you start in Google Maps, turn on \"Notifications & music\" in Setup, Phone access (Billy reads Google Maps' directions from its notification).", 13f, COLOR_WARN).padTop(4))
+                }
+                val seeing = com.tombo.billyassistant.companion.navigation.MapsDestinationWatcher.isEnabled(this@MainActivity)
+                val gemini = GeminiAccountBridge.isSignedIn(this@MainActivity)
+                addView(text(
+                    when {
+                        seeing -> "Billy reads where they go from Google Maps' directions screen, so Pebble Maps shows the same route, with its line, right away."
+                        gemini -> "The watch shows Google Maps' turns at once, then Billy finds where the trip goes in your Google My Activity (Maps) on this phone and the watch switches to the same route, with its line, usually within a minute. Needs Web & App Activity on in your Google account."
+                        else -> "The watch shows Google Maps' turns, without a route line. Sign in to your Gemini account in Setup and Billy can find where they go in your Google My Activity (Maps), on this phone."
+                    },
+                    13f, COLOR_MUTED,
+                ).padTop(4))
+                if (!seeing) {
+                    addView(text(
+                        "Optional, for the line right away and when Web & App Activity is off: Accessibility, Billy: Google Maps destination for your watch. It reads only Google Maps.",
+                        12f, COLOR_MUTED,
+                    ).padTop(2))
+                    addView(row(button("Open Accessibility settings", primary = false) {
+                        runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                    }))
+                }
+            }
+        }
+    }
+
+    // ---- AdaptiveInfo ----------------------------------------------------------------------------------
+
+    private fun renderFace() {
+        content.addView(text("AdaptiveInfo", 28f, COLOR_TEXT, bold = true))
+        val st = WatchSettings.state(this, WatchSettings.App.FACE)
+        val hub = com.tombo.billyassistant.companion.hub.Hub.state(this)
+        card("On your watch") {
+            addView(text(
+                if (st.heardAt == 0L) "Billy hasn't heard from the AdaptiveInfo watchface yet. Install it from the Pebble app's store and make it your watchface."
+                else "Google services: " + if (hub.signedIn && hub.useFace) "Watch Hub (set in Setup)." else "your own keys, entered in the watchface's settings in the Pebble app.",
+                14f, COLOR_MUTED,
+            ))
+            if (st.heardAt == 0L) addView(row(button("Get AdaptiveInfo", primary = false) { open(ADAPTIVEINFO_URL) }))
+        }
+
+        card("Your Gemini account") {
+            val signedIn = GeminiAccountBridge.isSignedIn(this@MainActivity)
+            val shared = com.tombo.billyassistant.companion.pebble.FaceLink.isAllowed(this@MainActivity)
+            addView(text(
+                when {
+                    !signedIn -> "Sign in to your Gemini account in Setup and the watchface can ask it about your email, calendar and plans for its cards, privately: answers go straight to your watch through Bluetooth."
+                    shared -> "✓ The watchface can ask your Gemini for its cards (your email, calendar and plans). The answers go straight to your watch through Bluetooth, never to any other server, and those chats are deleted from your Gemini history."
+                    else -> "The watchface can't use your Gemini. Turn this on to let it ask about your email, calendar and plans for its cards, privately: answers go straight to your watch through Bluetooth."
+                },
+                14f, COLOR_MUTED,
+            ))
+            if (signedIn) addView(row(button(if (shared) "Stop sharing with the watchface" else "Share with the watchface", primary = !shared) {
+                com.tombo.billyassistant.companion.pebble.FaceLink.setAllowed(this@MainActivity, !shared)
+                render()
+            }))
+        }
+        renderSynced(WatchSettings.App.FACE, st, "the watchface")
+    }
+
+    /** A watch app's own settings, as it described them, kept in step with its settings page. */
+    private fun renderSynced(app: WatchSettings.App, st: WatchSettings.State, name: String) {
+        val schema = st.schema
+        if (schema == null) {
+            card("Settings") {
+                addView(text(
+                    "The settings of ${app.title} show up here once it has talked to Billy: open it on your watch and give it a moment. " +
+                        "(It needs a recent version. You can always change everything in its settings page in the Pebble app.)",
+                    14f, COLOR_MUTED,
+                ))
+                addView(row(button("Ask again", primary = false) {
+                    WatchSettings.refresh(this@MainActivity, app)
+                    toastStatus("Asked. Keep ${app.title} open on the watch.")
+                }))
+            }
+            return
+        }
+        renderSchema(schema, st.values) { key, value -> WatchSettings.change(this, app, key, value); render() }
+        val pending = st.pending.length()
+        val note = when {
+            pending > 0 -> "Waiting for ${app.title} to open on your watch to save ${if (pending == 1) "this change" else "$pending changes"}."
+            st.refused.isNotEmpty() -> "${app.title} didn't take: ${st.refused.joinToString(", ")}."
+            else -> "Changes here go straight to $name, and changes in its own settings page show up here."
+        }
+        content.addView(text(note, 13f, if (pending > 0 || st.refused.isNotEmpty()) COLOR_WARN else COLOR_MUTED).padTop(8))
+        content.addView(row(button("Load again", primary = false) {
+            WatchSettings.refresh(this, app)
+            toastStatus("Asked ${app.title} (it needs to be open on the watch).")
+        }))
+    }
+
+    private fun schemaItem(schema: JSONObject?, key: String): JSONObject? {
+        val sections = schema?.optJSONArray("sections") ?: return null
+        for (i in 0 until sections.length()) {
+            val items = sections.optJSONObject(i)?.optJSONArray("items") ?: continue
+            for (j in 0 until items.length()) items.optJSONObject(j)?.takeIf { it.optString("key") == key }?.let { return it }
+        }
+        return null
+    }
+
+    /** Draws settings described in the watch apps' schema format (see sync/WatchSettings). */
+    private fun renderSchema(schema: JSONObject, values: JSONObject, onChange: (String, Any) -> Unit) {
+        val sections = schema.optJSONArray("sections") ?: return
+        for (i in 0 until sections.length()) {
+            val section = sections.optJSONObject(i) ?: continue
+            val items = section.optJSONArray("items") ?: continue
+            card(section.optString("title").ifBlank { "Settings" }) {
+                section.optString("help").takeIf { it.isNotBlank() }?.let { addView(text(it, 13f, COLOR_MUTED)) }
+                for (j in 0 until items.length()) {
+                    val item = items.optJSONObject(j) ?: continue
+                    if (!shown(item, values)) continue
+                    settingView(item, values, onChange)?.let { addView(it) }
+                }
+            }
+        }
+    }
+
+    private fun shown(item: JSONObject, values: JSONObject): Boolean {
+        val cond = item.optJSONObject("if") ?: return true
+        val v = values.opt(cond.optString("key")) ?: return false
+        cond.optJSONArray("in")?.let { list -> return (0 until list.length()).any { list.opt(it)?.toString() == v.toString() } }
+        return cond.opt("eq")?.toString() == v.toString()
+    }
+
+    private fun settingView(item: JSONObject, values: JSONObject, onChange: (String, Any) -> Unit): View? {
+        val key = item.optString("key")
+        val label = item.optString("label")
+        val help = item.optString("help").takeIf { it.isNotBlank() }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(6), 0, dp(6)) }
+        when (item.optString("type")) {
+            "note" -> return text(item.optString("text"), 13f, COLOR_MUTED).padTop(4)
+            "toggle" -> {
+                box.addView(checkBox(label, values.optBoolean(key)) { on -> onChange(key, on) })
+                help?.let { box.addView(text(it, 12f, COLOR_MUTED)) }
+            }
+            "choice" -> {
+                val options = item.optJSONArray("options") ?: return null
+                val pairs = (0 until options.length()).mapNotNull { options.optJSONArray(it) }.map { it.opt(0) to it.optString(1) }
+                val current = values.opt(key)
+                val currentLabel = pairs.firstOrNull { it.first?.toString() == current?.toString() }?.second ?: current?.toString().orEmpty()
+                box.addView(text(label, 15f, COLOR_TEXT))
+                help?.let { box.addView(text(it, 12f, COLOR_MUTED)) }
+                box.addView(button("$currentLabel  ▾", primary = false) {
+                    val picked = pairs.indexOfFirst { it.first?.toString() == current?.toString() }
+                    AlertDialog.Builder(this)
+                        .setTitle(label)
+                        .setSingleChoiceItems(pairs.map { it.second }.toTypedArray(), picked) { dialog, which ->
+                            dialog.dismiss()
+                            pairs.getOrNull(which)?.first?.let { if (it.toString() != current?.toString()) onChange(key, it) }
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                }.also { it.layoutParams = matchWrap().apply { topMargin = dp(4) } })
+            }
+            "number" -> {
+                val min = item.optDouble("min", 0.0)
+                val max = item.optDouble("max", 100.0)
+                val step = item.optDouble("step", 1.0).takeIf { it > 0 } ?: 1.0
+                val unit = item.optString("unit")
+                val steps = ((max - min) / step).toInt().coerceAtLeast(1)
+                val now = values.optDouble(key, min).coerceIn(min, max)
+                fun show(v: Double) = (if (step % 1.0 == 0.0) v.toLong().toString() else "%.1f".format(v)) + if (unit.isNotBlank()) " $unit" else ""
+                val title = text("$label: ${show(now)}", 15f, COLOR_TEXT)
+                box.addView(title)
+                help?.let { box.addView(text(it, 12f, COLOR_MUTED)) }
+                box.addView(android.widget.SeekBar(this).apply {
+                    this.max = steps
+                    progress = ((now - min) / step).toInt()
+                    setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(bar: android.widget.SeekBar, p: Int, fromUser: Boolean) { title.text = "$label: ${show(min + p * step)}" }
+                        override fun onStartTrackingTouch(bar: android.widget.SeekBar) {}
+                        override fun onStopTrackingTouch(bar: android.widget.SeekBar) {
+                            val v = min + bar.progress * step
+                            onChange(key, if (step % 1.0 == 0.0 && min % 1.0 == 0.0) v.toLong() else v)
+                        }
+                    })
+                }, matchWrap())
+            }
+            "text" -> {
+                box.addView(text(label, 15f, COLOR_TEXT))
+                help?.let { box.addView(text(it, 12f, COLOR_MUTED)) }
+                val input = EditText(this).apply {
+                    setText(values.optString(key))
                     isSingleLine = true
                     setTextColor(COLOR_TEXT)
                     setHintTextColor(COLOR_MUTED)
                     background = rounded(COLOR_FIELD, COLOR_STROKE)
                     setPadding(dp(12), dp(10), dp(12), dp(10))
+                    item.optInt("max", 0).takeIf { it > 0 }?.let { filters = arrayOf(android.text.InputFilter.LengthFilter(it)) }
                 }
-                addView(mapsInput, matchWrap())
-                addView(row(button("Save", primary = false) {
-                    settingsStore.save(settingsStore.load().copy(googleMapsApiKey = mapsInput.text.toString().trim()))
-                    toastStatus("Maps key saved.")
-                }))
+                box.addView(input, matchWrap().apply { topMargin = dp(4) })
+                box.addView(row(button("Save", primary = false) { onChange(key, input.text.toString().trim()) }))
             }
-            card("Navigation") {
-                addView(text("When you ask Billy for directions, show them on:", 14f, COLOR_MUTED))
-                val current = settingsStore.load().navigationHandling
-                val group = android.widget.RadioGroup(this@MainActivity)
-                com.tombo.billyassistant.companion.settings.NavigationHandling.values().forEachIndexed { index, option ->
-                    group.addView(android.widget.RadioButton(this@MainActivity).apply {
-                        id = 7100 + index
-                        text = option.label
-                        textSize = 15f
-                        setTextColor(COLOR_TEXT)
-                        isChecked = option == current
-                    })
-                }
-                group.setOnCheckedChangeListener { _, checkedId ->
-                    val picked = com.tombo.billyassistant.companion.settings.NavigationHandling.values().getOrNull(checkedId - 7100) ?: return@setOnCheckedChangeListener
-                    settingsStore.save(settingsStore.load().copy(navigationHandling = picked))
-                    toastStatus("Directions: ${picked.label}.")
-                }
-                addView(group, matchWrap())
-                addView(text(
-                    "Watch only opens Pebble Maps on your watch. Both starts Google Maps and Pebble Maps together and keeps them in step " +
-                        "(Mirror mode). Ask each time shows a choice on the watch.",
-                    13f, COLOR_MUTED,
-                ))
-                val pm = com.tombo.billyassistant.companion.navigation.MirrorBridge
-                val bits = pm.pebbleMapsMirror(this@MainActivity)
-                val pmStatus = if (!pm.pebbleMapsSeen(this@MainActivity)) {
-                    "Pebble Maps: not heard from yet. Install Pebble Maps 1.27 or newer and open it once."
-                } else {
-                    val from = listOfNotNull(
-                        "from the phone".takeIf { bits and pm.FROM_PHONE != 0 },
-                        "from the watch".takeIf { bits and pm.FROM_WATCH != 0 },
-                        "from Billy".takeIf { bits and pm.FROM_BILLY != 0 },
-                    )
-                    "Pebble Maps mirrors trips " + if (from.isEmpty()) "never (change it in Pebble Maps' settings)." else from.joinToString(", ") + "."
-                }
-                addView(text(pmStatus, 13f, COLOR_MUTED).padTop(8))
-                if (bits and pm.FROM_PHONE != 0 && !com.tombo.billyassistant.companion.phone.BillyNotificationListener.isEnabled(this@MainActivity)) {
-                    addView(text("To mirror trips you start in Google Maps, turn on \"Notifications & music\" in step 2 (Billy reads Google Maps' directions from its notification).", 13f, COLOR_WARN).padTop(4))
-                }
-                if (bits and pm.FROM_PHONE != 0) {
-                    val seeing = com.tombo.billyassistant.companion.navigation.MapsDestinationWatcher.isEnabled(this@MainActivity)
-                    val gemini = com.tombo.billyassistant.companion.gemini.GeminiAccountBridge.isSignedIn(this@MainActivity)
-                    addView(text(
-                        when {
-                            seeing -> "Trips you start in Google Maps: Billy reads where they go from Google Maps' directions screen, so Pebble Maps shows the same route, with its line, right away."
-                            gemini -> "Trips you start in Google Maps: the watch shows Google Maps' turns at once, then Billy finds where the trip goes in your Google My Activity (Maps) on this phone and the watch switches to the same route, with its line, usually within a minute. Needs Web & App Activity on in your Google account."
-                            else -> "Trips you start in Google Maps: the watch shows Google Maps' turns, without a route line. Sign in to your Gemini account above and Billy can find where they go in your Google My Activity (Maps), on this phone."
-                        },
-                        13f, COLOR_MUTED,
-                    ).padTop(4))
-                    if (!seeing) addView(text(
-                        "Optional, for the line right away and when Web & App Activity is off: Accessibility, Billy: Google Maps destination for your watch. It reads only Google Maps.",
-                        12f, COLOR_MUTED,
-                    ).padTop(2))
-                    if (!seeing) addView(row(button("Open Accessibility settings", primary = false) {
-                        runCatching { startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-                    }))
-                }
-            }
-            card("Other watch apps (optional)") {
-                addView(text("AdaptiveInfo watchface: paste the connector link from the watchface's settings (Connector, Make a connector link). Then ask Billy what's on your watchface, have it put something there, or change it (\"show the weather bigger\"). Treat the link like a password.", 14f, COLOR_MUTED))
-                val linkInput = EditText(this@MainActivity).apply {
-                    setText(settingsStore.load().adaptiveInfoUrl)
-                    hint = "AdaptiveInfo connector link"
-                    minLines = 2
-                    inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-                        android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-                    setTextColor(COLOR_TEXT)
-                    setHintTextColor(COLOR_MUTED)
-                    background = rounded(COLOR_FIELD, COLOR_STROKE)
-                    setPadding(dp(12), dp(10), dp(12), dp(10))
-                }
-                addView(linkInput, matchWrap())
-                addView(text("Billy finds the exact place with your Google Maps key (above), so the phone, the watchface and Pebble Maps all go to the same spot.", 13f, COLOR_MUTED))
-                addView(row(button("Save", primary = false) {
-                    val link = linkInput.text.toString().filterNot { it.isWhitespace() }
-                    val saved = settingsStore.load().copy(adaptiveInfoUrl = link)
-                    settingsStore.save(saved)
-                    val ok = link.isEmpty() || com.tombo.billyassistant.companion.adaptiveinfo.AdaptiveInfoLink { link }.configured()
-                    toastStatus(if (ok) "Saved." else "Saved, but that doesn't look like an AdaptiveInfo connector link. Copy it again from the watchface settings.")
-                }))
-            }
-            card("Test from the phone") {
-                addView(text("Type a prompt and Billy opens on the watch with it.", 14f, COLOR_MUTED))
-                val promptInput = EditText(this@MainActivity).apply {
-                    hint = "What's the weather tomorrow?"
-                    setTextColor(COLOR_TEXT)
-                    setHintTextColor(COLOR_MUTED)
-                    background = rounded(COLOR_FIELD, COLOR_STROKE)
-                    setPadding(dp(12), dp(10), dp(12), dp(10))
-                }
-                addView(promptInput, matchWrap())
-                addView(row(button("Send to watch") { sendToWatch(promptInput.text.toString()) }))
-                addView(status(testStatus))
-            }
-            card("About this install") {
-                addView(text("Package: $packageName\nSigning SHA-1: ${signingSha1()}", 13f, COLOR_MUTED).also { it.setTextIsSelectable(true) })
-                addView(row(button("Save Billy's last answer (for fixing)", primary = false) {
-                    val name = DebugFiles.exportToDownloads(this@MainActivity, "billy-last-answer", listOf(
-                        "Billy's last answer" to DebugFiles.lastTurn(this@MainActivity),
-                        "Gemini account: last reply" to GeminiAccountBridge.lastReplyFile(this@MainActivity),
-                        "Gemini account: picture attempts" to GeminiAccountBridge.imageLogFile(this@MainActivity),
-                        "Billy turn reports (last 30; timings and device state, no prompts or answers)" to DiagnosticsLog.file(this@MainActivity),
-                        "Pebble plugins Billy can see" to com.tombo.billyassistant.companion.agent.tools.PluginCatalog.debugFile(this@MainActivity),
-                        "Google Maps navigation, as Billy last read it (Mirror mode)" to com.tombo.billyassistant.companion.navigation.GoogleMapsNav.lastSeenFile(this@MainActivity),
-                        "Google Maps destination, as Billy last read it (Mirror mode)" to com.tombo.billyassistant.companion.navigation.MapsDestinationWatcher.debugFile(this@MainActivity),
-                    ))
-                    toastStatus(if (name != null) "Saved to Downloads as $name" else "Nothing to save yet.")
-                }))
-                addView(row(button("Forget Google sign-in", primary = false) {
-                    if (OwnGoogleProject.isConnected(this@MainActivity)) OwnGoogleProject.disconnect(this@MainActivity) else authStore.clear()
-                    googleStatus = "Forgotten."
-                    render()
-                }))
-            }
+            else -> return null
         }
+        return box
+    }
+
+    private fun checkBox(label: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) = CheckBox(this).apply {
+        text = label
+        textSize = 15f
+        setTextColor(if (enabled) COLOR_TEXT else COLOR_MUTED)
+        isChecked = checked
+        isEnabled = enabled
+        setOnCheckedChangeListener { _, on -> onChange(on) }
     }
 
     private fun missingSteps(): List<String> = buildList {
@@ -1004,6 +1271,9 @@ class MainActivity : ComponentActivity() {
         private val COLOR_ACCENT = Color.rgb(170, 255, 255)
         private val COLOR_ACCENT_TEXT = Color.rgb(15, 23, 42)
         private const val RELEASES_URL = "https://github.com/TomBolger/Billy/releases/latest"
+        private const val PEBBLE_MAPS_URL = "https://github.com/TomBolger/PebbleMaps"
+        private const val ADAPTIVEINFO_URL = "https://github.com/TomBolger/AdaptiveInfo"
+        private const val UI_PREFS = "billy_ui"
         private val GOOGLE_SERVICES = listOf(
             "Calendar" to GoogleApiScopes.calendar,
             "Tasks" to GoogleApiScopes.tasks,

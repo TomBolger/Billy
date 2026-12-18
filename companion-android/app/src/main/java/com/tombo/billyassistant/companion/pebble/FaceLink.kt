@@ -50,6 +50,7 @@ object FaceLink {
     const val KIND_ASK = 3
     const val KIND_ANSWER = 4
     const val KIND_ACK = 5
+    const val KIND_SETTINGS = 6   // both ways: the face's settings for Billy's AdaptiveInfo tab (WatchSettings)
 
     private const val PART_BYTES = 400
     private const val FORGET_PARTS_MS = 120_000L
@@ -88,6 +89,9 @@ object FaceLink {
         val body = runCatching { JSONObject(whole) }.getOrDefault(JSONObject())
         when (kind) {
             KIND_HELLO -> scope.launch { send(app, watch, KIND_HELLO_BACK, id, hello(app)) }
+            KIND_SETTINGS -> com.tombo.billyassistant.companion.sync.WatchSettings.receive(
+                app, com.tombo.billyassistant.companion.sync.WatchSettings.App.FACE, body,
+            )
             KIND_ASK -> scope.launch {
                 send(app, watch, KIND_ACK, id, null)
                 send(app, watch, KIND_ANSWER, id, answer(app, body.optString("q")))
@@ -137,6 +141,15 @@ object FaceLink {
     }
 
     // ---- to the watch -------------------------------------------------------------------
+
+    private val ids = java.util.concurrent.atomic.AtomicInteger((System.currentTimeMillis() % 1_000_000).toInt() + 1)
+
+    /** A settings message for the face (WatchSettings); it only arrives while the face is on the watch. */
+    fun sendSettings(context: Context, msg: JSONObject) {
+        val app = context.applicationContext
+        val watch = PebbleWatchStore(app).lastWatch() ?: return
+        scope.launch { send(app, watch, KIND_SETTINGS, ids.incrementAndGet(), msg) }
+    }
 
     private suspend fun send(context: Context, watch: WatchIdentifier, kind: Int, id: Int, body: JSONObject?) {
         val chunks = if (body == null) listOf("") else cut(body.toString(), PART_BYTES)

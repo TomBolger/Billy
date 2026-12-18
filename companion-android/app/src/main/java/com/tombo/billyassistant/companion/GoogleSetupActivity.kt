@@ -108,7 +108,7 @@ class GoogleSetupActivity : ComponentActivity() {
         content.addView(text(
             "Billy reaches your Calendar, Tasks, Gmail, Drive and Contacts through your own free Google Cloud project. " +
                 "It costs nothing, needs no credit card, and only you and your phone ever hold the keys. Nobody needs to invite you.\n\n" +
-                "It takes about 10 minutes, once. Each step has a button that opens the right Google page. " +
+                "You do it once. Each step has a button that opens the right Google page. " +
                 "Use the Google account you want Billy to use. A computer is easier, but a phone works too.",
             15f, COLOR_MUTED,
         ).padTop(8))
@@ -316,7 +316,7 @@ class GoogleSetupActivity : ComponentActivity() {
 
     private fun shareSteps() {
         val steps = """
-            Billy: set up Google (about 10 minutes, free)
+            Billy: set up Google (free)
             Use the Google account you want Billy to use.
 
             1. Create a project named Billy:

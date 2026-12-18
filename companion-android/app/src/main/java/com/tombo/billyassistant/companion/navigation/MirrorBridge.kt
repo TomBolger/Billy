@@ -117,6 +117,7 @@ object MirrorBridge {
                 }
             }
             PebbleMapsLink.RELAY_STOPPED -> session = null   // the watch stopped; the phone keeps going
+            PebbleMapsLink.RELAY_SETTINGS -> PebbleMapsLink.onSettingsPart(context, text, mode, flags)
         }
     }
 

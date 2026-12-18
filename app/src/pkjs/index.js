@@ -112,6 +112,16 @@ function handleAppMessage(e) {
         if (config.THINKING_LEVELS.indexOf(data.GEMINI_THINKING) >= 0) {
             config.setSetting('GEMINI_THINKING', data.GEMINI_THINKING);
         }
+        // The watch reports all of its settings after a change (also when Billy Companion made it),
+        // so this settings page shows the same values next time it opens.
+        ['QUICK_LAUNCH_BEHAVIOUR', 'ALARM_VIBE_PATTERN', 'TIMER_VIBE_PATTERN'].forEach(function(name) {
+            if (typeof data[name] === 'string' && /^[1-5]$/.test(data[name])) {
+                config.setSetting(name, data[name]);
+            }
+        });
+        if ('CONFIRM_TRANSCRIPTS' in data) {
+            config.setSetting('CONFIRM_TRANSCRIPTS', !!data.CONFIRM_TRANSCRIPTS);
+        }
         console.log('Watch settings: model ' + config.getGeminiModel() + ', thinking ' + config.getGeminiThinking());
         return;
     }

@@ -83,9 +83,15 @@ class BillyPebbleListenerService : BasePebbleListenerService() {
 
         val prompt = data.textValue(BillyPebbleProtocol.PROMPT)
         if (prompt == null) {
+            // The watch's settings report (after a change on the watch, its settings page or Billy's Billy tab)
+            if (com.tombo.billyassistant.companion.sync.BillyWatchSettings.record(this, data)) {
+                return ReceiveResult.Ack
+            }
             if (data[BillyPebbleProtocol.WATCH_READY] == null) {
                 return ReceiveResult.Ack
             }
+            // Billy just opened on the watch: settings changed in the Billy tab can go now.
+            com.tombo.billyassistant.companion.sync.BillyWatchSettings.flush(this)
             val sender = DefaultPebbleSender(this)
             try {
                 sender.sendAndroidCompanionReady(watch, null)

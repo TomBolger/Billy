@@ -47,11 +47,19 @@ object PebbleMapsLink {
     const val MIRROR_GUIDE = 1
     const val MIRROR_ENDED = 2
     const val MIRROR_HUB = 3      // Watch Hub link: url 0x1F token; empty text unlinks (Pebble Maps `hosted`)
+    const val MIRROR_SETTINGS = 4 // settings for Pebble Maps (WatchSettings), JSON in parts
 
     // CMD_RELAY_OUT num (from Pebble Maps)
     const val RELAY_PREFS = 1
     const val RELAY_NAVIGATE = 2
     const val RELAY_STOPPED = 3
+    const val RELAY_SETTINGS = 4  // Pebble Maps' settings for Billy's Maps tab, JSON in parts
+
+    // Settings messages travel in parts: text at most PART_BYTES, mode = part index, flags = id * 256 + count.
+    private const val PART_BYTES = 110
+    private const val PART_GAP_MS = 200L
+    private val partIds = java.util.concurrent.atomic.AtomicInteger((System.currentTimeMillis() % 1_000_000).toInt() + 1)
+    private val incoming = com.tombo.billyassistant.companion.sync.Parts()
 
     const val SEP = '\u001f'
     private const val MAX_TEXT_BYTES = 150
@@ -154,6 +162,48 @@ object PebbleMapsLink {
                 sender.close()
             }
         }
+    }
+
+    /** A settings message for Pebble Maps (WatchSettings); it only arrives while Pebble Maps is open. */
+    fun sendSettings(context: Context, msg: org.json.JSONObject) {
+        val app = context.applicationContext
+        val parts = FaceLink.cut(msg.toString(), PART_BYTES)
+        if (parts.size > 255) return
+        val id = (partIds.incrementAndGet() % 8_000_000) + 1
+        scope.launch {
+            val sender = DefaultPebbleSender(app)
+            try {
+                val watches = PebbleWatchStore(app).lastWatch()?.let { listOf(it) }
+                parts.forEachIndexed { i, part ->
+                    if (i > 0) delay(PART_GAP_MS)
+                    val payload = mapOf(
+                        KEY_CMD to PebbleDictionaryItem.Int32(CMD_MIRROR),
+                        KEY_NUM to PebbleDictionaryItem.Int32(MIRROR_SETTINGS),
+                        KEY_MODE to PebbleDictionaryItem.Int32(i),
+                        KEY_FLAGS to PebbleDictionaryItem.Int32(id * 256 + parts.size),
+                        KEY_TEXT to PebbleDictionaryItem.Text(part),
+                    )
+                    val results = if (watches == null) sender.sendDataToPebble(APP_UUID, payload) else sender.sendDataToPebble(APP_UUID, payload, watches)
+                    if (results.isNullOrEmpty() || !results.values.all { it is TransmissionResult.Success }) {
+                        Log.d(TAG, "Pebble Maps isn't open; its settings change waits until it is")
+                        return@launch
+                    }
+                }
+            } catch (e: Exception) {
+                Log.d(TAG, "Pebble Maps settings failed: ${e.message}")
+            } finally {
+                sender.close()
+            }
+        }
+    }
+
+    /** One part of a settings message from Pebble Maps (CMD_RELAY_OUT, num RELAY_SETTINGS). */
+    fun onSettingsPart(context: Context, text: String, part: Int, flags: Int) {
+        val whole = incoming.add(flags / 256, part, flags % 256, text) ?: return
+        val msg = runCatching { org.json.JSONObject(whole) }.getOrNull() ?: return
+        com.tombo.billyassistant.companion.sync.WatchSettings.receive(
+            context, com.tombo.billyassistant.companion.sync.WatchSettings.App.MAPS, msg,
+        )
     }
 
     private fun openAndSend(app: Context, payload: Map<UInt, PebbleDictionaryItem>, delayMs: Long, onDelivered: (() -> Unit)? = null) {

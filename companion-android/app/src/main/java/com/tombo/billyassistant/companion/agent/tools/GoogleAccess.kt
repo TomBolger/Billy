@@ -23,7 +23,7 @@ internal class GoogleAccess(
             }
             is GoogleAccessTokenResult.NeedsUserGrant -> JSONObject()
                 .put("status", "needs_sign_in")
-                .put("summary", "$service needs Google set up: open Billy Companion and tap Set up Google (one time, about 10 minutes).")
+                .put("summary", "$service needs Google set up: open Billy Companion and tap Set up Google (one time).")
             is GoogleAccessTokenResult.Failed -> error("Google sign-in failed: ${token.reason}")
         }
     }

@@ -43,6 +43,7 @@ kotlin {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
     implementation("io.rebble.pebblekit2:client:1.2.0")
     implementation("androidx.activity:activity-ktx:1.12.1")
     implementation("com.google.android.gms:play-services-auth:21.6.0")
