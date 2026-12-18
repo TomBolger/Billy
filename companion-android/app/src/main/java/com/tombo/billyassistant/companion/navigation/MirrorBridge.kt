@@ -33,12 +33,13 @@ object MirrorBridge {
 
     enum class Origin { BILLY, WATCH, PHONE }
 
-    private data class Session(val origin: Origin, val follow: Boolean, var lastGuide: String = "", var lastSent: Long = 0)
+    private data class Session(val origin: Origin, val follow: Boolean, var lastGuide: String = "", var lastSent: Long = 0, var delivered: Boolean = false)
 
     @Volatile private var session: Session? = null
     @Volatile private var oursUntil = 0L          // Billy or the watch just started Google Maps: that trip is already handled
     @Volatile private var phoneOnlyUntil = 0L     // Billy was told "phone only" for this trip
     @Volatile private var googleNavigating = false
+    @Volatile private var latest: GoogleMapsNav.Guidance? = null   // Google Maps' newest directions
 
     // ---- Pebble Maps' settings -------------------------------------------------------------------
 
@@ -126,27 +127,48 @@ object MirrorBridge {
         val now = System.currentTimeMillis()
         val started = !googleNavigating
         googleNavigating = true
+        if (guidance != null) latest = guidance
         var s = session
         if (s == null) {
-            if (!started || now < oursUntil || now < phoneOnlyUntil) return
+            if (!started) return
+            // The trip Billy or the watch just started has shown up: it's handled, and the window
+            // closes so the next trip started on the phone mirrors again.
+            if (now < oursUntil || now < phoneOnlyUntil) { oursUntil = 0; phoneOnlyUntil = 0; return }
             if (!pebbleMapsWants(context, FROM_PHONE)) return
             // A trip started on the phone: Pebble Maps opens and follows Google Maps' directions
-            s = Session(Origin.PHONE, follow = true)
-            session = s
-            PebbleMapsLink.go(context, PebbleMapsLink.packQuery("Google Maps"), 0, PebbleMapsLink.GO_FOLLOW or PebbleMapsLink.GO_PHONE_NAV, waitForAnswer = false)
+            val fresh = Session(Origin.PHONE, follow = true)
+            s = fresh
+            session = fresh
+            PebbleMapsLink.go(
+                context, PebbleMapsLink.packQuery("Google Maps"), 0, PebbleMapsLink.GO_FOLLOW or PebbleMapsLink.GO_PHONE_NAV,
+                waitForAnswer = false,
+            ) {
+                // Pebble Maps is open now: give it the newest directions right away (ones sent while it
+                // was still opening were lost)
+                if (session === fresh) latest?.let { g -> sendGuide(context, fresh, g) }
+            }
         }
+        if (s.origin == Origin.PHONE && s.lastSent == 0L && !s.delivered) return   // still opening; sent on delivery
         if (!s.follow || guidance == null) return
         val changed = guidance.instruction != s.lastGuide.substringBefore('|')
         if (guidance.key == s.lastGuide && now - s.lastSent < GUIDE_REPEAT_MS) return
         if (!changed && now - s.lastSent < GUIDE_EVERY_MS) return
-        s.lastGuide = guidance.key
-        s.lastSent = now
-        PebbleMapsLink.guide(context, guidance.instruction, guidance.distance, guidance.remaining, guidance.arriveEpochSec)
+        sendGuide(context, s, guidance)
+    }
+
+    private fun sendGuide(context: Context, s: Session, g: GoogleMapsNav.Guidance) {
+        s.delivered = true
+        s.lastGuide = g.key
+        s.lastSent = System.currentTimeMillis()
+        PebbleMapsLink.guide(context, g.instruction, g.distance, g.remaining, g.arriveEpochSec)
     }
 
     fun onNotificationRemoved(context: Context, sbn: StatusBarNotification) {
         if (!GoogleMapsNav.isNavigation(sbn)) return
         googleNavigating = false
+        latest = null
+        oursUntil = 0
+        phoneOnlyUntil = 0
         if (session == null) return
         session = null
         PebbleMapsLink.ended(context)

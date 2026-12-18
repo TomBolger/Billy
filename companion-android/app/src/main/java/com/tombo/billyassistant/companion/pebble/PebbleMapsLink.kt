@@ -56,7 +56,8 @@ object PebbleMapsLink {
     const val SEP = '\u001f'
     private const val MAX_TEXT_BYTES = 150
     private const val READ_ANSWER_MS = 4_000L
-    private const val OPEN_MS = 2_500L
+    private const val OPEN_FIRST_MS = 800L
+    private const val OPEN_MS = 1_500L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -79,14 +80,14 @@ object PebbleMapsLink {
      * Opens Pebble Maps on the watch and navigates to [packed] (see [pack]). [waitForAnswer] leaves
      * Billy's answer on the watch long enough to read first.
      */
-    fun go(context: Context, packed: String, mode: Int, flags: Int, waitForAnswer: Boolean = true) {
+    fun go(context: Context, packed: String, mode: Int, flags: Int, waitForAnswer: Boolean = true, onDelivered: (() -> Unit)? = null) {
         val payload = mapOf(
             KEY_CMD to PebbleDictionaryItem.Int32(CMD_GO),
             KEY_MODE to PebbleDictionaryItem.Int32(mode.coerceIn(0, 3)),
             KEY_TEXT to PebbleDictionaryItem.Text(packed),
             KEY_FLAGS to PebbleDictionaryItem.Int32(flags),
         )
-        openAndSend(context.applicationContext, payload, if (waitForAnswer) READ_ANSWER_MS else 0L)
+        openAndSend(context.applicationContext, payload, if (waitForAnswer) READ_ANSWER_MS else 0L, onDelivered)
     }
 
     fun go(context: Context, place: ResolvedPlace, mode: Int, flags: Int = GO_BILLY, waitForAnswer: Boolean = true) =
@@ -155,19 +156,21 @@ object PebbleMapsLink {
         }
     }
 
-    private fun openAndSend(app: Context, payload: Map<UInt, PebbleDictionaryItem>, delayMs: Long) {
+    private fun openAndSend(app: Context, payload: Map<UInt, PebbleDictionaryItem>, delayMs: Long, onDelivered: (() -> Unit)? = null) {
         scope.launch {
             if (delayMs > 0) delay(delayMs)
             val sender = DefaultPebbleSender(app)
             try {
                 val watches = PebbleWatchStore(app).lastWatch()?.let { listOf(it) }
                 if (watches == null) sender.startAppOnTheWatch(APP_UUID) else sender.startAppOnTheWatch(APP_UUID, watches)
-                // The app needs a moment to open; the watch ignores repeats of the same place.
-                for (attempt in 1..4) {
-                    delay(OPEN_MS)
+                // The app needs a moment to open (less if it's already open); the watch ignores repeats
+                // of the same place. Short tries first, so an open app gets it at once.
+                for (attempt in 1..8) {
+                    delay(if (attempt == 1) OPEN_FIRST_MS else OPEN_MS)
                     val results = if (watches == null) sender.sendDataToPebble(APP_UUID, payload) else sender.sendDataToPebble(APP_UUID, payload, watches)
                     if (!results.isNullOrEmpty() && results.values.all { it is TransmissionResult.Success }) {
                         Log.d(TAG, "Pebble Maps took it (attempt $attempt)")
+                        onDelivered?.let { delay(300); it() }
                         return@launch
                     }
                 }
