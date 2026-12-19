@@ -133,19 +133,29 @@ class MainActivity : ComponentActivity() {
     // ---- layout -------------------------------------------------------------
 
     /** The bottom tabs: Setup for every app, then each watch app's own settings. */
-    private enum class Tab(val label: String) { SETUP("Setup"), BILLY("Billy"), MAPS("Maps"), FACE("AdaptiveInfo") }
+    private enum class Tab(val label: String, val icon: Int) {
+        SETUP("Setup", R.drawable.ic_tab_setup),
+        BILLY("Billy", R.drawable.ic_tab_billy),
+        MAPS("Maps", R.drawable.ic_tab_maps),
+        FACE("AdaptiveInfo", R.drawable.ic_tab_face),
+    }
 
     private fun buildTabBar() {
         tabBar.removeAllViews()
         Tab.values().forEach { t ->
             val selected = t == tab
+            val color = if (selected) COLOR_ACCENT else COLOR_MUTED
             tabBar.addView(TextView(this).apply {
                 text = t.label
                 textSize = 14f
                 gravity = Gravity.CENTER
                 setTypeface(typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
-                setTextColor(if (selected) COLOR_ACCENT else COLOR_MUTED)
-                setPadding(dp(4), dp(14), dp(4), dp(14))
+                setTextColor(color)
+                // The app's icon over its name, in the label's colour.
+                val icon = getDrawable(t.icon)?.mutate()?.apply { setTint(color) }
+                setCompoundDrawablesWithIntrinsicBounds(null, icon, null, null)
+                compoundDrawablePadding = dp(3)
+                setPadding(dp(4), dp(9), dp(4), dp(10))
                 background = GradientDrawable().apply { setColor(if (selected) COLOR_FIELD else COLOR_CARD) }
                 setOnClickListener {
                     if (tab != t) {
