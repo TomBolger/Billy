@@ -151,9 +151,12 @@ class MainActivity : ComponentActivity() {
                 gravity = Gravity.CENTER
                 setTypeface(typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
                 setTextColor(color)
-                // The app's icon over its name, in the label's colour.
-                val icon = getDrawable(t.icon)?.mutate()?.apply { setTint(color) }
-                setCompoundDrawablesWithIntrinsicBounds(null, icon, null, null)
+                // Each app's own watch menu icon over its name, as is: 25 px art, scaled up with sharp pixels.
+                val icon = getDrawable(t.icon)?.mutate()?.apply {
+                    (this as? android.graphics.drawable.BitmapDrawable)?.isFilterBitmap = false
+                    setBounds(0, 0, dp(28), dp(28))
+                }
+                setCompoundDrawables(null, icon, null, null)
                 compoundDrawablePadding = dp(3)
                 setPadding(dp(4), dp(9), dp(4), dp(10))
                 background = GradientDrawable().apply { setColor(if (selected) COLOR_FIELD else COLOR_CARD) }
