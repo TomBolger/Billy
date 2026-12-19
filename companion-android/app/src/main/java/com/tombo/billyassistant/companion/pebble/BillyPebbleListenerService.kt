@@ -56,10 +56,12 @@ class BillyPebbleListenerService : BasePebbleListenerService() {
             }
             return ReceiveResult.Ack
         }
-        if (watchappUUID == FaceLink.APP_UUID && FaceLink.isForBilly(data)) {
-            // The AdaptiveInfo watchface asking for the user's Gemini, passed on by the watch
+        if (watchappUUID == FaceLink.APP_UUID) {
+            // The AdaptiveInfo watchface asking for the user's Gemini, passed on by the watch. Its other
+            // messages are for its own phone code, which hears them too: Ack them all (a Nack from here
+            // would reach the watch as a failed send).
             PebbleWatchStore(this).saveLastWatch(watch)
-            FaceLink.onMessage(this, data, watch)
+            if (FaceLink.isForBilly(data)) FaceLink.onMessage(this, data, watch)
             return ReceiveResult.Ack
         }
         if (watchappUUID != BillyPebbleProtocol.APP_UUID) {
