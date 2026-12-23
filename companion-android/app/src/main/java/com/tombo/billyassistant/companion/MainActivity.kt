@@ -649,7 +649,7 @@ class MainActivity : ComponentActivity() {
         val hub = com.tombo.billyassistant.companion.hub.Hub.state(this)
         card("On your watch") {
             addView(text(
-                if (st.heardAt == 0L) "Billy hasn't heard from the AdaptiveInfo watchface yet. Install it from the Pebble app's store and make it your watchface."
+                if (st.heardAt == 0L) "Billy hasn't heard from the AdaptiveInfo watchface yet. With it on your watch, the connection check below shows how far the two get."
                 else "Google services: " + if (hub.signedIn && hub.useFace) "Watch Hub (set in Setup)." else "your own keys, entered in the watchface's settings in the Pebble app.",
                 14f, COLOR_MUTED,
             ))
@@ -672,7 +672,33 @@ class MainActivity : ComponentActivity() {
                 render()
             }))
         }
+        faceLinkCard()
         renderSynced(WatchSettings.App.FACE, st, "the watchface")
+    }
+
+    /** How far messages between the watchface and Billy get, step by step, and a test of it. */
+    private fun faceLinkCard() {
+        val link = com.tombo.billyassistant.companion.pebble.FaceLinkLog.state(this)
+        val ok = com.tombo.billyassistant.companion.pebble.FaceLinkLog.broken(link) == com.tombo.billyassistant.companion.pebble.FaceLinkLog.Broken.NONE
+        card("Connection check") {
+            addView(text(com.tombo.billyassistant.companion.pebble.FaceLinkLog.explain(link), 14f, if (ok) COLOR_MUTED else COLOR_WARN))
+            com.tombo.billyassistant.companion.pebble.FaceLinkLog.steps(link) { at ->
+                if (at == 0L) "never" else android.text.format.DateUtils.getRelativeTimeSpanString(at, System.currentTimeMillis(), 0L).toString()
+            }.forEach { (done, line) -> addView(text((if (done) "✓ " else "✗ ") + line, 13f, COLOR_MUTED)) }
+            addView(text("Billy " + com.tombo.billyassistant.companion.UpdateCheck.installedVersionName(this@MainActivity), 12f, COLOR_MUTED))
+            addView(row(button("Test now", primary = false) {
+                toastStatus("Testing. Keep AdaptiveInfo open on the watch.")
+                Thread {
+                    val result = kotlinx.coroutines.runBlocking { com.tombo.billyassistant.companion.pebble.FaceLink.test(this@MainActivity) }
+                    runOnUiThread {
+                        if (!isDestroyed) {
+                            toastStatus(if (result == com.tombo.billyassistant.companion.pebble.FaceLinkLog.OK) "The watch took it." else "Didn't get through.")
+                            if (tab == Tab.FACE) render()
+                        }
+                    }
+                }.start()
+            }))
+        }
     }
 
     /** A watch app's own settings, as it described them, kept in step with its settings page. */

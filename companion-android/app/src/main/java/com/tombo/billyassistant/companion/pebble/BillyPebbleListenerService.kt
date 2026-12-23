@@ -61,7 +61,7 @@ class BillyPebbleListenerService : BasePebbleListenerService() {
             // messages are for its own phone code, which hears them too: Ack them all (a Nack from here
             // would reach the watch as a failed send).
             PebbleWatchStore(this).saveLastWatch(watch)
-            if (FaceLink.isForBilly(data)) FaceLink.onMessage(this, data, watch)
+            FaceLink.onAnyMessage(this, data, watch)
             return ReceiveResult.Ack
         }
         if (watchappUUID != BillyPebbleProtocol.APP_UUID) {
@@ -277,6 +277,7 @@ class BillyPebbleListenerService : BasePebbleListenerService() {
     }.getOrNull()
 
     override fun onAppOpened(watchappUUID: UUID, watch: WatchIdentifier) {
+        if (watchappUUID == FaceLink.APP_UUID) FaceLink.onOpened(this, watch)
         if (watchappUUID == BillyPebbleProtocol.APP_UUID) {
             PebbleWatchStore(this).saveLastWatch(watch)
             Log.d(TAG, "Billy opened on $watch")
@@ -284,6 +285,7 @@ class BillyPebbleListenerService : BasePebbleListenerService() {
     }
 
     override fun onAppClosed(watchappUUID: UUID, watch: WatchIdentifier) {
+        if (watchappUUID == FaceLink.APP_UUID) FaceLinkLog.closed(this)
         if (watchappUUID == BillyPebbleProtocol.APP_UUID) {
             currentRequests.remove(watch.toString())
             Log.d(TAG, "Billy closed on $watch")

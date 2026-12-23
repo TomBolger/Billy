@@ -9,6 +9,8 @@ import io.rebble.pebblekit2.common.model.PebbleDictionary
 import io.rebble.pebblekit2.common.model.PebbleDictionaryItem
 import io.rebble.pebblekit2.common.model.TransmissionResult
 import io.rebble.pebblekit2.common.model.WatchIdentifier
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,6 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -34,16 +37,19 @@ object FaceLink {
     private const val TAG = "FaceLink"
     val APP_UUID: UUID = UUID.fromString("c145e3ed-7cd5-4ade-9223-dcc6c5c4931f")
 
-    // The face's message keys (numbered in its package.json order; see its build's message_keys.json)
-    private const val KEY_CMD: UInt = 10000u
-    private const val KEY_KIND: UInt = 10100u
-    private const val KEY_ID: UInt = 10101u
-    private const val KEY_PART: UInt = 10102u
-    private const val KEY_OF: UInt = 10103u
-    private const val KEY_TEXT: UInt = 10104u
+    // The face's message keys, as its build numbers them (build/js/message_keys.json). Not simply its
+    // package.json order: array keys come first, so `widget[3]` takes 10000..10002 and `cmd`, the first
+    // in the list, is 10003. The face's tests/companionkeys.test.js holds these numbers.
+    internal const val KEY_CMD: UInt = 10003u
+    internal const val KEY_KIND: UInt = 10100u
+    internal const val KEY_ID: UInt = 10101u
+    internal const val KEY_PART: UInt = 10102u
+    internal const val KEY_OF: UInt = 10103u
+    internal const val KEY_TEXT: UInt = 10104u
 
     const val CMD_CX_DOWN = 41   // Billy -> watch (the watch passes it on to the face's phone code)
     const val CMD_CX_UP = 42     // the face's phone code -> watch -> Billy
+    const val CMD_CX_IN = 43     // the watch -> the face's phone code: Billy hears it too, so knows its message went on
 
     const val KIND_HELLO = 1
     const val KIND_HELLO_BACK = 2
@@ -54,12 +60,18 @@ object FaceLink {
 
     private const val PART_BYTES = 400
     private const val FORGET_PARTS_MS = 120_000L
+    private const val OPENED_HELLO_MS = 6_000L      // after the face opens: its phone side needs a moment to start
+    private const val PASSED_ON_MS = 1_500L         // the watch hands a part on within this, or it goes again
     private const val ANSWER_TIMEOUT_MS = 75_000L   // questions that read Gmail can take a minute
     private const val PREFS = "billy_face_link"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sending = Mutex()
     private val parts = ConcurrentHashMap<Int, Incoming>()
+
+    // Parts on their way through the watch, by "id:part"; done when the watch is heard passing them on.
+    private val passing = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+    @Volatile private var hearsPassing = false   // Billy has heard the watch pass something on, this run
 
     private class Incoming(val of: Int, val at: Long) { val got = arrayOfNulls<String>(of) }
 
@@ -81,7 +93,40 @@ object FaceLink {
     /** True when this was a message for Billy (CX_UP); the face's other messages aren't Billy's. */
     fun isForBilly(data: PebbleDictionary): Boolean = data.int(KEY_CMD) == CMD_CX_UP
 
-    fun onMessage(context: Context, data: PebbleDictionary, watch: WatchIdentifier) {
+    /** Any message from the face: noted for the connection check, and handled if it's for Billy. */
+    fun onAnyMessage(context: Context, data: PebbleDictionary, watch: WatchIdentifier) {
+        val mine = isForBilly(data)
+        val passedOn = data.int(KEY_CMD) == CMD_CX_IN
+        FaceLinkLog.heard(context, forBilly = mine, passedOn = passedOn)
+        if (passedOn) {
+            hearsPassing = true
+            passing.remove("${data.int(KEY_ID)}:${data.int(KEY_PART) ?: 0}")?.complete(Unit)
+        }
+        if (mine) onMessage(context, data, watch)
+    }
+
+    /**
+     * The face opened on the watch. It says hello itself; Billy says hello too, in case the face's was
+     * lost on the way. The face takes one it didn't ask for the same way.
+     */
+    fun onOpened(context: Context, watch: WatchIdentifier) {
+        val app = context.applicationContext
+        PebbleWatchStore(app).saveLastWatch(watch)
+        FaceLinkLog.opened(app)
+        scope.launch {
+            delay(OPENED_HELLO_MS)
+            send(app, watch, KIND_HELLO_BACK, ids.incrementAndGet(), hello(app))
+        }
+    }
+
+    /** "Test now" in Billy's AdaptiveInfo tab: a hello, and how it went ("Success" or the reason). */
+    suspend fun test(context: Context): String {
+        val app = context.applicationContext
+        val watch = PebbleWatchStore(app).lastWatch() ?: return "NoWatch".also { FaceLinkLog.sent(app, it) }
+        return send(app, watch, KIND_HELLO_BACK, ids.incrementAndGet(), hello(app))
+    }
+
+    private fun onMessage(context: Context, data: PebbleDictionary, watch: WatchIdentifier) {
         val app = context.applicationContext
         val kind = data.int(KEY_KIND) ?: return
         val id = data.int(KEY_ID) ?: return
@@ -151,12 +196,14 @@ object FaceLink {
         scope.launch { send(app, watch, KIND_SETTINGS, ids.incrementAndGet(), msg) }
     }
 
-    private suspend fun send(context: Context, watch: WatchIdentifier, kind: Int, id: Int, body: JSONObject?) {
+    /** Sends [body] in parts. Returns "Success", or the name of what went wrong. */
+    private suspend fun send(context: Context, watch: WatchIdentifier, kind: Int, id: Int, body: JSONObject?): String {
         val chunks = if (body == null) listOf("") else cut(body.toString(), PART_BYTES)
-        sending.withLock {
+        val result = sending.withLock {
             val sender = DefaultPebbleSender(context)
             try {
-                chunks.forEachIndexed { i, chunk ->
+                var last = FaceLinkLog.OK
+                for ((i, chunk) in chunks.withIndex()) {
                     val payload = mutableMapOf<UInt, PebbleDictionaryItem>(
                         KEY_CMD to PebbleDictionaryItem.Int32(CMD_CX_DOWN),
                         KEY_KIND to PebbleDictionaryItem.Int32(kind),
@@ -165,25 +212,49 @@ object FaceLink {
                         KEY_OF to PebbleDictionaryItem.Int32(chunks.size),
                     )
                     if (chunk.isNotEmpty()) payload[KEY_TEXT] = PebbleDictionaryItem.Text(chunk)
-                    var ok = false
-                    for (attempt in 1..3) {
-                        val results = sender.sendDataToPebble(APP_UUID, payload, listOf(watch))
-                        ok = !results.isNullOrEmpty() && results.values.all { it is TransmissionResult.Success }
-                        if (ok) break
-                        delay(300L * attempt)
-                    }
-                    if (!ok) {
-                        Log.d(TAG, "The watch didn't take part $i of ${chunks.size}; the face will ask again")
-                        return
-                    }
+                    last = sendPart(sender, watch, payload, "$id:$i")
+                    if (last != FaceLinkLog.OK) break   // the face will ask again
                 }
+                last
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                Log.d(TAG, "Sending to the watchface failed: ${e.message}")
+                e.javaClass.simpleName
             } finally {
                 sender.close()
             }
         }
+        if (result != FaceLinkLog.OK) Log.d(TAG, "Sending to the watchface failed: $result")
+        FaceLinkLog.sent(context, result)
+        return result
     }
+
+    /**
+     * One part, up to three times. The watch holds only a few messages while passing them on and drops
+     * the rest, so the next part waits until this one is heard going on (once Billy hears that at all).
+     */
+    private suspend fun sendPart(sender: DefaultPebbleSender, watch: WatchIdentifier, payload: PebbleDictionary, key: String): String {
+        var last = "NoAnswer"
+        for (attempt in 1..3) {
+            val passed = CompletableDeferred<Unit>()
+            passing[key] = passed
+            last = resultName(sender.sendDataToPebble(APP_UUID, payload, listOf(watch))?.values?.toList())
+            if (last != FaceLinkLog.OK) {
+                passing.remove(key)
+                delay(300L * attempt)
+                continue
+            }
+            val heard = withTimeoutOrNull(PASSED_ON_MS) { passed.await() } != null
+            passing.remove(key)
+            if (heard || !hearsPassing) return last
+        }
+        return last
+    }
+
+    /** "Success" when every watch took it, else the first failure's name. */
+    private fun resultName(results: List<TransmissionResult>?): String =
+        if (results.isNullOrEmpty()) "NoAnswer"
+        else results.firstOrNull { it !is TransmissionResult.Success }?.javaClass?.simpleName ?: FaceLinkLog.OK
 
     /** Cuts [text] into parts of at most [maxBytes] UTF-8 bytes, never inside a character. */
     fun cut(text: String, maxBytes: Int): List<String> {
